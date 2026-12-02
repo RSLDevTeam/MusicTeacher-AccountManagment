@@ -13,6 +13,14 @@ x-laravel: &laravel
 services:
     app:
         <<: *laravel
+        volumes:
+            - .:/var/www/html
+            - type: bind
+              source: ${DOCKER_SSH_AUTH_SOCK:-/run/host-services/ssh-auth.sock}
+              target: /run/host-services/ssh-auth.sock
+              read_only: true
+        environment:
+            SSH_AUTH_SOCK: /run/host-services/ssh-auth.sock
         command: php artisan serve --host=0.0.0.0 --port=8000
         ports:
             - '127.0.0.1:${APP_PORT:-8000}:8000'

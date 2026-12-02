@@ -2,91 +2,62 @@
 
 namespace Tests\Feature\Auth;
 
+use App\Http\Middleware\HandleInertiaRequests;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\RateLimiter;
-use Laravel\Fortify\Features;
+use Illuminate\Http\Request;
 use Tests\TestCase;
 
 class AuthenticationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_login_screen_can_be_rendered()
+    public function test_login_redirects_to_cognito(): void
     {
-        $response = $this->get(route('login'));
-
-        $response->assertOk();
+        $this->get(route('login'))->assertRedirect(route('cognito.login'));
     }
 
-    public function test_users_can_authenticate_using_the_login_screen()
+    public function test_inertia_login_starts_a_full_browser_visit_to_cognito(): void
+    {
+        $version = app(HandleInertiaRequests::class)->version(Request::create('/login'));
+
+        $this->get(route('login'), ['X-Inertia' => 'true', 'X-Inertia-Version' => $version])
+            ->assertConflict()->assertHeader('X-Inertia-Location', route('cognito.login'));
+    }
+
+    public function test_existing_local_credentials_cannot_authenticate(): void
     {
         $user = User::factory()->create();
 
-        $response = $this->post(route('login.store'), [
-            'email' => $user->email,
-            'password' => 'password',
-        ]);
-
-        $this->assertAuthenticated();
-        $response->assertRedirect(route('dashboard', absolute: false));
-    }
-
-    public function test_users_with_two_factor_enabled_are_redirected_to_two_factor_challenge()
-    {
-        $this->skipUnlessFortifyHas(Features::twoFactorAuthentication());
-
-        Features::twoFactorAuthentication([
-            'confirm' => true,
-            'confirmPassword' => true,
-        ]);
-
-        $user = User::factory()->withTwoFactor()->create();
-
-        $response = $this->post(route('login'), [
-            'email' => $user->email,
-            'password' => 'password',
-        ]);
-
-        $response->assertRedirect(route('two-factor.login'));
-        $response->assertSessionHas('login.id', $user->id);
-        $this->assertGuest();
-    }
-
-    public function test_users_can_not_authenticate_with_invalid_password()
-    {
-        $user = User::factory()->create();
-
-        $this->post(route('login.store'), [
-            'email' => $user->email,
-            'password' => 'wrong-password',
-        ]);
+        $this->post('/login', ['email' => $user->email, 'password' => 'password'])
+            ->assertMethodNotAllowed();
 
         $this->assertGuest();
     }
 
-    public function test_users_can_logout()
+    public function test_authenticated_users_skip_the_login_redirect(): void
     {
-        $user = User::factory()->create();
-
-        $response = $this->actingAs($user)->post(route('logout'));
-
-        $response->assertRedirect(route('home'));
-
-        $this->assertGuest();
+        $this->actingAs(User::factory()->create())->get(route('login'))
+            ->assertRedirect(route('dashboard'));
     }
 
-    public function test_users_are_rate_limited()
+    public function test_logout_ends_the_local_and_cognito_sessions(): void
     {
+        config([
+            'session.driver' => 'file',
+            'cognito.domain' => 'test.auth.eu-west-2.amazoncognito.com',
+            'cognito.client_id' => 'testclient',
+            'cognito.logout_uri' => 'http://localhost/cognito/signed-out',
+            'cognito.allow_local_http' => true,
+        ]);
         $user = User::factory()->create();
 
-        RateLimiter::increment(md5('login'.implode('|', [$user->email, '127.0.0.1'])), amount: 5);
+        $this->actingAs($user)->withSession(['private' => 'value'])
+            ->post(route('logout'), [], ['X-Inertia' => 'true'])
+            ->assertConflict()
+            ->assertHeader('X-Inertia-Location', 'https://test.auth.eu-west-2.amazoncognito.com/logout?client_id=testclient&logout_uri=http%3A%2F%2Flocalhost%2Fcognito%2Fsigned-out')
+            ->assertSessionMissing('private');
 
-        $response = $this->post(route('login.store'), [
-            'email' => $user->email,
-            'password' => 'wrong-password',
-        ]);
-
-        $response->assertTooManyRequests();
+        $this->assertGuest();
     }
 }

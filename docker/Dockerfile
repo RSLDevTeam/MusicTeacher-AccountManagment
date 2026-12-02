@@ -2,9 +2,11 @@ FROM node:22-bookworm-slim AS node
 FROM php:8.5-cli-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git unzip libzip-dev libicu-dev libonig-dev \
+    git openssh-client unzip libzip-dev libicu-dev libonig-dev \
     && docker-php-ext-install -j$(nproc) pdo_mysql mbstring intl zip bcmath pcntl \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > /etc/ssh/ssh_known_hosts
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

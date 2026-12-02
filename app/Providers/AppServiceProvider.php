@@ -2,11 +2,15 @@
 
 namespace App\Providers;
 
+use App\Auth\CognitoAccessPolicy;
+use App\Auth\CognitoUserResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
+use RSL\LaravelCognito\Contracts\AccessPolicy;
+use RSL\LaravelCognito\Contracts\UserResolver;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -15,7 +19,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->bind(UserResolver::class, CognitoUserResolver::class);
+        $this->app->bind(AccessPolicy::class, CognitoAccessPolicy::class);
     }
 
     /**

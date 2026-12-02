@@ -2,48 +2,26 @@
 
 namespace Tests\Feature\Auth;
 
-use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Inertia\Testing\AssertableInertia as Assert;
-use Laravel\Fortify\Features;
 use Tests\TestCase;
 
 class TwoFactorChallengeTest extends TestCase
 {
     use RefreshDatabase;
 
-    protected function setUp(): void
+    public function test_local_two_factor_login_is_unavailable(): void
     {
-        parent::setUp();
+        $this->get('/two-factor-challenge')->assertNotFound();
+        $this->post('/two-factor-challenge', ['code' => '123456'])->assertNotFound();
 
-        $this->skipUnlessFortifyHas(Features::twoFactorAuthentication());
+        $this->assertGuest();
     }
 
-    public function test_two_factor_challenge_redirects_to_login_when_not_authenticated(): void
+    public function test_local_passkey_login_is_unavailable(): void
     {
-        $response = $this->get(route('two-factor.login'));
+        $this->get('/passkeys/login/options')->assertNotFound();
+        $this->post('/passkeys/login', [])->assertNotFound();
 
-        $response->assertRedirect(route('login'));
-    }
-
-    public function test_two_factor_challenge_can_be_rendered(): void
-    {
-        Features::twoFactorAuthentication([
-            'confirm' => true,
-            'confirmPassword' => true,
-        ]);
-
-        $user = User::factory()->withTwoFactor()->create();
-
-        $this->post(route('login'), [
-            'email' => $user->email,
-            'password' => 'password',
-        ]);
-
-        $this->get(route('two-factor.login'))
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('auth/two-factor-challenge'),
-            );
+        $this->assertGuest();
     }
 }

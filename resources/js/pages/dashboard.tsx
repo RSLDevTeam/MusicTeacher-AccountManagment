@@ -16,8 +16,7 @@ const accountLinks = [
     },
     {
         title: 'Security',
-        description:
-            'Manage your password, two-factor authentication and passkeys.',
+        description: 'Your RSL account manages your sign-in and security.',
         href: editSecurity(),
         icon: ShieldCheck,
     },

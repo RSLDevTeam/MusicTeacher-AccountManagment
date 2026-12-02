@@ -1,0 +1,80 @@
+<?php
+
+namespace App\Auth;
+
+use App\Models\User;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use RSL\LaravelCognito\Contracts\UserResolver;
+use RSL\LaravelCognito\Data\VerifiedIdentity;
+use RSL\LaravelCognito\Exceptions\CognitoException;
+
+class CognitoUserResolver implements UserResolver
+{
+    public function resolve(VerifiedIdentity $identity): Authenticatable
+    {
+        if ($identity->emailVerified !== true || $identity->email === null
+            || ! filter_var($identity->email, FILTER_VALIDATE_EMAIL)
+            || Str::length($identity->email) > 255) {
+            throw new CognitoException('verified_email_required');
+        }
+
+        try {
+            return $this->resolveIdentity($identity);
+        } catch (UniqueConstraintViolationException) {
+            return $this->resolveIdentity($identity);
+        }
+    }
+
+    private function resolveIdentity(VerifiedIdentity $identity): User
+    {
+        return DB::transaction(function () use ($identity): User {
+            $link = DB::table('cognito_identities')
+                ->where('issuer', $identity->issuer)
+                ->where('subject', $identity->subject)
+                ->first();
+
+            $user = $link === null ? new User : User::query()->lockForUpdate()->whereKey($link->user_id)->first();
+
+            if ($user === null) {
+                throw new CognitoException('local_account_deleted');
+            }
+
+            $email = Str::lower($identity->email);
+            $collision = User::query()->whereRaw('lower(email) = ?', [$email]);
+
+            if ($user->exists) {
+                $collision->whereKeyNot($user->id);
+            }
+
+            if ($collision->exists()) {
+                throw new CognitoException('account_link_required');
+            }
+
+            if (! $user->exists) {
+                $user->password = Str::random(80);
+            }
+
+            $user->email = $email;
+            $user->email_verified_at = Carbon::now();
+            $user->name = Str::substr($identity->name
+                ?? (trim(($identity->givenName ?? '').' '.($identity->familyName ?? '')) ?: ($identity->username ?? 'Cognito user')), 0, 255);
+            $user->save();
+
+            if ($link === null) {
+                DB::table('cognito_identities')->insert([
+                    'issuer' => $identity->issuer,
+                    'subject' => $identity->subject,
+                    'user_id' => $user->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            return $user;
+        }, 3);
+    }
+}
