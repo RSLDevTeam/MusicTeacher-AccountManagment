@@ -19,20 +19,37 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
-        with:
-          php-version: '8.5'
-          tools: composer:v2
-          coverage: none
+      - name: Build development image
+        run: |
+          for attempt in 1 2 3; do
+            docker compose build app && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 10
+          done
 
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
+      - name: Install PHP dependencies
+        env:
+          COMPOSER_AUTH: '{"github-oauth":{"github.com":"${{ secrets.GITHUB_TOKEN }}"}}'
+          COMPOSER_MAX_PARALLEL_HTTP: '4'
+        run: |
+          for attempt in 1 2 3; do
+            docker compose run --rm --no-deps -e COMPOSER_AUTH -e COMPOSER_MAX_PARALLEL_HTTP app composer install --no-interaction --prefer-dist --no-progress && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 10
+          done
 
       - name: Setup Application
-        run: composer setup
+        run: |
+          cp .env.example .env
+          docker compose run --rm --no-deps app php artisan key:generate --no-interaction
+          docker compose up -d --wait mysql
+          docker compose run --rm --no-deps app php artisan migrate --force --no-interaction
+          docker compose run --rm --no-deps app npm ci
+          docker compose run --rm --no-deps app npm run build
 
       - name: Run CI Checks
-        run: composer ci:check
+        run: docker compose run --rm --no-deps app composer ci:check
+
+      - name: Stop services
+        if: always()
+        run: docker compose down

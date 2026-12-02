@@ -1,73 +1,83 @@
 name: musicteacher
 
 x-laravel: &laravel
-  image: musicteacher-dev
-  build:
-    context: .
-    dockerfile: docker/Dockerfile
-  working_dir: /var/www/html
-  volumes:
-    - .:/var/www/html
-  init: true
+    image: musicteacher-dev
+    build:
+        context: .
+        dockerfile: docker/Dockerfile
+    working_dir: /var/www/html
+    volumes:
+        - .:/var/www/html
+    init: true
 
 services:
-  app:
-    <<: *laravel
-    command: php artisan serve --host=0.0.0.0 --port=8000
-    ports:
-      - "127.0.0.1:${APP_PORT:-8000}:8000"
-    healthcheck:
-      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/up') === false ? 1 : 0);"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
-    depends_on:
-      mysql:
-        condition: service_healthy
+    app:
+        <<: *laravel
+        command: php artisan serve --host=0.0.0.0 --port=8000
+        ports:
+            - '127.0.0.1:${APP_PORT:-8000}:8000'
+        healthcheck:
+            test:
+                [
+                    'CMD',
+                    'php',
+                    '-r',
+                    "exit(@file_get_contents('http://127.0.0.1:8000/up') === false ? 1 : 0);",
+                ]
+            interval: 10s
+            timeout: 5s
+            retries: 6
+            start_period: 10s
+        depends_on:
+            mysql:
+                condition: service_healthy
 
-  queue:
-    <<: *laravel
-    command: php artisan queue:listen --tries=3 --timeout=90
-    depends_on:
-      mysql:
-        condition: service_healthy
+    queue:
+        <<: *laravel
+        command: php artisan queue:listen --tries=3 --timeout=90
+        depends_on:
+            mysql:
+                condition: service_healthy
 
-  vite:
-    <<: *laravel
-    command: npm run dev -- --host=0.0.0.0
-    environment:
-      VITE_PORT: ${VITE_PORT:-5173}
-    ports:
-      - "127.0.0.1:${VITE_PORT:-5173}:5173"
+    vite:
+        <<: *laravel
+        command: npm run dev -- --host=0.0.0.0
+        environment:
+            VITE_PORT: ${VITE_PORT:-5173}
+        ports:
+            - '127.0.0.1:${VITE_PORT:-5173}:5173'
 
-  mysql:
-    image: mysql:8.4
-    environment:
-      MYSQL_DATABASE: ${DB_DATABASE:-musicteacher}
-      MYSQL_USER: ${DB_USERNAME:-musicteacher}
-      MYSQL_PASSWORD: ${DB_PASSWORD:-localpassword}
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-localrootpassword}
-    volumes:
-      - mysql-data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u $$MYSQL_USER $$MYSQL_DATABASE -e 'SELECT 1' >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-      start_period: 30s
+    mysql:
+        image: mysql:8.4
+        environment:
+            MYSQL_DATABASE: ${DB_DATABASE:-musicteacher}
+            MYSQL_USER: ${DB_USERNAME:-musicteacher}
+            MYSQL_PASSWORD: ${DB_PASSWORD:-localpassword}
+            MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-localrootpassword}
+        volumes:
+            - mysql-data:/var/lib/mysql
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u $$MYSQL_USER $$MYSQL_DATABASE -e 'SELECT 1' >/dev/null 2>&1",
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 30
+            start_period: 30s
 
-  phpmyadmin:
-    image: phpmyadmin:5.2-apache
-    environment:
-      PMA_HOST: mysql
-      PMA_PORT: 3306
-      UPLOAD_LIMIT: 64M
-    ports:
-      - "127.0.0.1:${PHPMYADMIN_PORT:-8080}:80"
-    depends_on:
-      mysql:
-        condition: service_healthy
+    phpmyadmin:
+        image: phpmyadmin:5.2-apache
+        environment:
+            PMA_HOST: mysql
+            PMA_PORT: 3306
+            UPLOAD_LIMIT: 64M
+        ports:
+            - '127.0.0.1:${PHPMYADMIN_PORT:-8080}:80'
+        depends_on:
+            mysql:
+                condition: service_healthy
 
 volumes:
-  mysql-data:
+    mysql-data:
