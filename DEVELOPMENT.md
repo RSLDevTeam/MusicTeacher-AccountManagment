@@ -7,12 +7,51 @@ containers.
 ## First setup
 
 ```sh
-./docker/setup.sh
+sh docker/setup.sh
 ```
 
 This builds the development image, installs dependencies, prepares `.env`,
 generates the application key, starts MySQL, runs migrations, builds frontend
 assets, and starts the services.
+
+Load an SSH key authorized for the private Cognito repository before setup
+(see below). Dependency installation forwards the SSH agent temporarily; normal
+startup does not require an SSH agent or any Mac-specific socket.
+
+### Windows (WSL 2)
+
+Install Docker Desktop with the WSL 2 backend and enable integration for your
+Ubuntu distribution. Use Linux containers. Clone the repository inside Ubuntu's
+Linux filesystem, such as `~/projects/musicteacher`, rather than under `/mnt/c`.
+Run setup and daily Docker commands in the Ubuntu terminal. No PHP, Composer,
+Node, npm, or database installation is needed on Windows or in Ubuntu.
+
+Start an agent in the same Ubuntu terminal and load your authorized SSH key:
+
+```sh
+eval "$(ssh-agent -s)"
+ssh-add ~/.ssh/id_ed25519
+sh docker/setup.sh
+```
+
+Use your actual key path if different. The helper forwards the WSL agent socket
+to the dependency-installation container. Native PowerShell and Git Bash are not
+supported for the setup script; open Ubuntu instead. macOS uses the same setup
+command with Docker Desktop's built-in SSH forwarding.
+
+To verify on a Windows machine after setup:
+
+```sh
+docker compose ps -a
+docker compose exec -T app sh docker/test-composer.sh
+docker compose exec app php artisan test --compact
+docker compose logs --tail=30 queue
+```
+
+Check that all five services remain running, `app` and `mysql` are healthy, and
+the application opens in the Windows browser. Edit a frontend file and check
+that Vite updates the page. These steps exercise Windows/WSL file sharing and
+networking; running Linux containers on a Mac alone cannot verify those layers.
 
 ## Daily use
 
@@ -21,6 +60,13 @@ docker compose up -d
 docker compose logs -f app queue vite
 docker compose stop
 ```
+
+The queue uses a worker with a 60-second job timeout, below the database queue's
+default 90-second retry window. Docker restarts the worker after an unexpected
+exit. A deliberate `docker compose stop` keeps it stopped. If you customize
+`DB_QUEUE_RETRY_AFTER`, keep it several seconds above the worker timeout.
+After changing PHP code or queue configuration, reload the worker with
+`docker compose restart queue`. Docker allows 70 seconds for a graceful stop.
 
 - Application: http://localhost:8000
 - phpMyAdmin: http://localhost:8080
@@ -44,8 +90,8 @@ port required.
 ```sh
 docker compose exec app php artisan migrate
 docker compose exec app php artisan test
-docker compose exec app composer require vendor/package
-docker compose exec app composer install
+sh docker/composer.sh require vendor/package
+sh docker/composer.sh install
 docker compose exec app npm install package-name
 docker compose exec app npm run build
 docker compose exec app npm run types:check
@@ -62,11 +108,12 @@ docker compose exec -T app php artisan boost:mcp
 
 Repository: [RSLDevTeam/Laravel-Cognito-Integration](https://github.com/RSLDevTeam/Laravel-Cognito-Integration)
 
-Environment variables: [.env.example (v0.1.0)](https://github.com/RSLDevTeam/Laravel-Cognito-Integration/blob/v0.1.0/.env.example)
+Environment variables: [.env.example (v0.2.0-rc.8)](https://github.com/RSLDevTeam/Laravel-Cognito-Integration/blob/v0.2.0-rc.8/.env.example)
 
 The installing account or SSH key needs access to the repository. The development
-image includes an SSH client and GitHub's published Ed25519 host key. The app
-container forwards Docker Desktop's host SSH agent; private keys stay on the host.
+image includes an SSH client and GitHub's published Ed25519 host key. The
+`docker/composer.sh` helper forwards the host SSH agent to a temporary container;
+private keys stay on the host.
 Load an authorized key into your host agent before installing (for example,
 `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` on macOS).
 
@@ -75,20 +122,20 @@ Rebuild and restart after updating the image or forwarding configuration:
 ```sh
 docker compose build app
 docker compose up -d
-docker compose exec app ssh-add -l
+sh docker/composer.sh --version
 ```
 
-For Docker Engine on Linux, set `DOCKER_SSH_AUTH_SOCK` to your host's
-`SSH_AUTH_SOCK` path before starting Compose. Docker Desktop uses
-`/run/host-services/ssh-auth.sock` by default. Only the app service receives
-the forwarded agent.
+On Linux and WSL 2, the helper uses `SSH_AUTH_SOCK`. On macOS it uses Docker
+Desktop's `/run/host-services/ssh-auth.sock`. Set `DOCKER_SSH_AUTH_SOCK` to override
+that choice. The separate `docker/compose.ssh.yaml` is used only by the helper;
+normal `docker compose up -d` works without forwarding.
 
 Run the installation inside Docker:
 
 ```sh
-docker compose exec app composer config repositories.cognito vcs 'git@github.com:RSLDevTeam/Laravel-Cognito-Integration.git'
-docker compose exec app composer config preferred-install.rsl/laravel-cognito source
-docker compose exec app composer require 'rsl/laravel-cognito:^0.1'
+sh docker/composer.sh config repositories.cognito vcs 'git@github.com:RSLDevTeam/Laravel-Cognito-Integration.git'
+sh docker/composer.sh config preferred-install.rsl/laravel-cognito source
+sh docker/composer.sh require 'rsl/laravel-cognito:0.2.0-rc.8' --with-all-dependencies
 ```
 
 Composer installs this private package from source using SSH; other packages use
@@ -100,6 +147,21 @@ project's `.env.example`, with empty credential placeholders and callback URLs
 based on `APP_URL`. Supply actual values in the local `.env` or deployment
 environment. Local HTTP is enabled for localhost development; use HTTPS callback
 and logout URLs and `COGNITO_ALLOW_LOCAL_HTTP=false` in production.
+
+Private pages require the Cognito session proof created by the package callback.
+The application applies Cognito middleware explicitly to its private routes and
+owns its identity-table migration. Package-wide web protection and automatic
+package migrations are disabled in `config/cognito.php` to preserve these choices.
+The application's resolver and access policy still require verified email and
+never link accounts by email alone. `config/cognito.php` contains the release's
+new settings. Optional migration, outbound sync, role mapping and password tools
+remain disabled. New secret placeholders are blank. First-login redirects and
+blocked roles can be configured through their corresponding environment values.
+
+`COGNITO_BROKER_COMPATIBILITY=true` uses the RSL broker flow with session-bound
+state and requires a confidential app client with `COGNITO_CLIENT_SECRET`.
+This mode omits nonce and PKCE parameters. For direct Cognito, set it to `false`
+to use nonce validation and S256 PKCE.
 
 ## Development tools
 

@@ -26,7 +26,7 @@ class VerificationNotificationTest extends TestCase
 
         $user = User::factory()->unverified()->create();
 
-        $this->actingAs($user)
+        $this->actingAsCognito($user)
             ->post(route('verification.send'))
             ->assertRedirect(route('home'));
 
@@ -39,7 +39,7 @@ class VerificationNotificationTest extends TestCase
 
         $user = User::factory()->create();
 
-        $this->actingAs($user)
+        $this->actingAsCognito($user)
             ->post(route('verification.send'))
             ->assertRedirect(route('dashboard', absolute: false));
 

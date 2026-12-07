@@ -7,6 +7,7 @@ use Carbon\CarbonImmutable;
 use Firebase\JWT\JWT;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -38,6 +39,7 @@ class CognitoAuthenticationTest extends TestCase
             'cognito.region' => 'eu-west-2',
             'cognito.pool_id' => 'eu-west-2_TEST',
             'cognito.domain' => 'test.auth.eu-west-2.amazoncognito.com',
+            'cognito.broker_compatibility' => false,
             'cognito.client_id' => 'testclient',
             'cognito.client_secret' => '',
             'cognito.callback_uri' => 'http://localhost/cognito/callback',
@@ -72,13 +74,33 @@ class CognitoAuthenticationTest extends TestCase
         $this->get(route('login'))->assertRedirect(route('cognito.login'));
     }
 
+    public function test_broker_compatibility_authenticates_without_a_nonce(): void
+    {
+        config([
+            'cognito.broker_compatibility' => true,
+            'cognito.client_secret' => 'broker-test-secret',
+        ]);
+
+        $this->completeLogin()->assertRedirect('/dashboard');
+
+        $this->assertAuthenticated();
+        $this->assertDatabaseCount('cognito_identities', 1);
+        Http::assertSentCount(2);
+        Http::assertSent(fn (ClientRequest $request): bool => $request->url() === 'https://test.auth.eu-west-2.amazoncognito.com/oauth2/token'
+            && ! array_key_exists('code_verifier', $request->data())
+            && $request->hasHeader('Authorization', 'Basic '.base64_encode('testclient:broker-test-secret')));
+    }
+
     public function test_verified_cognito_login_creates_a_local_account_and_session(): void
     {
+        $this->withConfirmedCognitoSetup();
         $oldSession = $this->app['session']->getId();
 
         $response = $this->completeLogin();
 
         $response->assertRedirect('/dashboard');
+        $response->assertSessionHas('cognito.authenticated.user', (string) Auth::id());
+        $response->assertSessionHas('cognito.authenticated.guard', 'web');
         $this->assertAuthenticated();
         $this->assertNotSame($oldSession, $this->app['session']->getId());
         $this->assertDatabaseHas('users', ['email' => 'teacher@example.test', 'name' => 'Music Teacher']);
@@ -96,6 +118,7 @@ class CognitoAuthenticationTest extends TestCase
 
     public function test_login_preserves_a_same_app_intended_page(): void
     {
+        config(['cognito.first_login_redirect' => '/settings/profile']);
         $this->withSession(['url.intended' => 'http://localhost/settings/appearance']);
 
         $this->completeLogin()->assertRedirect('/settings/appearance');
@@ -110,6 +133,7 @@ class CognitoAuthenticationTest extends TestCase
 
     public function test_repeat_login_updates_the_linked_profile_without_replacing_its_password(): void
     {
+        config(['cognito.first_login_redirect' => '/settings/profile']);
         $user = User::factory()->create(['email' => 'old@example.test']);
         $password = $user->password;
         $this->link($user);
@@ -121,6 +145,86 @@ class CognitoAuthenticationTest extends TestCase
         $this->assertDatabaseHas('users', ['id' => $user->id, 'email' => 'teacher@example.test', 'name' => 'Music Teacher']);
         $this->assertDatabaseCount('users', 1);
         $this->assertDatabaseCount('cognito_identities', 1);
+    }
+
+    public function test_new_accounts_use_the_configured_first_login_redirect(): void
+    {
+        config(['cognito.first_login_redirect' => '/settings/profile']);
+
+        $this->completeLogin()->assertRedirect('/settings/profile');
+
+        $this->assertAuthenticated();
+        $this->assertDatabaseCount('users', 1);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function blockedRoles(): array
+    {
+        return [
+            'single role' => ['student'],
+            'multiple roles' => ['staff, student'],
+        ];
+    }
+
+    #[DataProvider('blockedRoles')]
+    public function test_blocked_roles_cannot_provision_or_authenticate(string $role): void
+    {
+        config(['cognito.blocked_roles' => ['student']]);
+
+        $this->completeLogin(['custom:user_role' => $role])->assertForbidden();
+
+        $this->assertGuest();
+        $this->assertDatabaseCount('users', 0);
+        $this->assertDatabaseCount('cognito_identities', 0);
+    }
+
+    public function test_role_blocking_is_case_sensitive(): void
+    {
+        config(['cognito.blocked_roles' => ['student']]);
+
+        $this->completeLogin(['custom:user_role' => 'Student'])->assertRedirect('/dashboard');
+
+        $this->assertAuthenticated();
+    }
+
+    /** @return array<string, array{string}> */
+    public static function privatePages(): array
+    {
+        return [
+            'dashboard' => ['/dashboard'],
+            'settings' => ['/settings'],
+            'profile' => ['/settings/profile'],
+            'security' => ['/settings/security'],
+            'appearance' => ['/settings/appearance'],
+            'verification' => ['/email/verify'],
+        ];
+    }
+
+    #[DataProvider('privatePages')]
+    public function test_a_local_session_without_cognito_proof_cannot_access_private_pages(string $path): void
+    {
+        $this->actingAs(User::factory()->create())->get($path)
+            ->assertRedirect(route('cognito.login'));
+    }
+
+    public function test_a_local_session_cannot_update_profile_information(): void
+    {
+        $user = User::factory()->create(['name' => 'Original name', 'email' => 'original@example.test']);
+
+        $this->actingAs($user)->patch(route('profile.update'), [
+            'name' => 'Changed', 'email' => 'changed@example.test',
+        ])->assertRedirect(route('cognito.login'));
+
+        $this->assertDatabaseHas('users', ['id' => $user->id, 'name' => 'Original name', 'email' => 'original@example.test']);
+    }
+
+    public function test_cognito_proof_cannot_be_reused_for_another_local_user(): void
+    {
+        $owner = User::factory()->create();
+        $other = User::factory()->create();
+
+        $this->actingAsCognito($owner)->actingAs($other)->getJson(route('dashboard'))
+            ->assertUnauthorized()->assertExactJson(['error' => 'cognito_authentication_required']);
     }
 
     public function test_an_existing_email_cannot_be_claimed_by_cognito(): void
@@ -238,11 +342,21 @@ class CognitoAuthenticationTest extends TestCase
     private function beginLogin(): array
     {
         $response = $this->get(route('cognito.login'))->assertRedirect();
+        $this->assertSame('/login', parse_url($response->headers->get('Location'), PHP_URL_PATH));
+        $this->assertStringContainsString('scope=openid+email+profile', $response->headers->get('Location'));
         parse_str(parse_url($response->headers->get('Location'), PHP_URL_QUERY), $params);
         $this->withCookie(config('session.cookie'), $this->app['session']->getId());
 
-        $this->assertSame('S256', $params['code_challenge_method']);
         $this->assertSame('testclient', $params['client_id']);
+
+        if (config('cognito.broker_compatibility')) {
+            $this->assertArrayNotHasKey('nonce', $params);
+            $this->assertArrayNotHasKey('code_challenge', $params);
+            $this->assertArrayNotHasKey('code_challenge_method', $params);
+        } else {
+            $this->assertArrayHasKey('nonce', $params);
+            $this->assertSame('S256', $params['code_challenge_method']);
+        }
 
         return $params;
     }
@@ -256,14 +370,18 @@ class CognitoAuthenticationTest extends TestCase
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
         openssl_pkey_export($key, $private);
         $rsa = openssl_pkey_get_details($key)['rsa'];
-        $token = JWT::encode(array_replace([
+        $tokenClaims = [
             'iss' => 'https://cognito-idp.eu-west-2.amazonaws.com/eu-west-2_TEST',
             'sub' => '11111111-1111-1111-1111-111111111111',
             'aud' => 'testclient', 'token_use' => 'id',
             'iat' => now()->timestamp, 'exp' => now()->addMinutes(5)->timestamp,
-            'nonce' => $params['nonce'], 'email' => 'Teacher@example.test',
+            'email' => 'Teacher@example.test',
             'email_verified' => true, 'name' => 'Music Teacher',
-        ], $claims), $private, 'RS256', 'test-key');
+        ];
+        if (isset($params['nonce'])) {
+            $tokenClaims['nonce'] = $params['nonce'];
+        }
+        $token = JWT::encode(array_replace($tokenClaims, $claims), $private, 'RS256', 'test-key');
         Http::swap(new Factory);
         Http::preventStrayRequests();
         Http::fake([

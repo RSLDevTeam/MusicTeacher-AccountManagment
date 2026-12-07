@@ -13,12 +13,16 @@ class SecurityTest extends TestCase
 
     public function test_security_settings_do_not_require_a_local_password(): void
     {
-        $this->actingAs(User::factory()->create())->get(route('security.edit'))
-            ->assertOk()->assertInertia(fn (Assert $page) => $page
-            ->component('settings/security')
-            ->missing('passwordRules')
-            ->missing('canManagePasskeys')
-            ->missing('canManageTwoFactor'));
+        $this->withConfirmedCognitoSetup();
+
+        $this->actingAsCognito(User::factory()->create())
+            ->get(route('security.edit'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('settings/security')
+                ->missing('passwordRules')
+                ->missing('canManagePasskeys')
+                ->missing('canManageTwoFactor'));
     }
 
     public function test_guests_must_sign_in_to_view_security_settings(): void
@@ -31,7 +35,7 @@ class SecurityTest extends TestCase
         $user = User::factory()->create();
         $password = $user->password;
 
-        $this->actingAs($user)->put('/settings/password', [
+        $this->actingAsCognito($user)->put('/settings/password', [
             'current_password' => 'password',
             'password' => 'new-password',
             'password_confirmation' => 'new-password',
