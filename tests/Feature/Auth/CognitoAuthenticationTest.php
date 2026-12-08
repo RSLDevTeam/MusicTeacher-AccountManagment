@@ -12,12 +12,14 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Clock\ClockInterface;
+use RSL\LaravelCognito\Services\WebsiteSettings;
 use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\TestCase;
@@ -142,6 +144,37 @@ class CognitoAuthenticationTest extends TestCase
 
         $this->get(route('dashboard'))->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('auth.user.email', 'teacher@example.test'));
+    }
+
+    public function test_saving_cognito_settings_redirects_directly_to_the_dashboard(): void
+    {
+        $this->app->useEnvironmentPath($this->directory);
+        $this->app->useBootstrapPath($this->directory);
+        Gate::define('cognito-manage-settings', fn (User $user): bool => true);
+        $user = User::factory()->create();
+        $settings = app(WebsiteSettings::class);
+        $values = array_replace($settings->values(), [
+            'public_paths' => [],
+            'public_routes' => [],
+            'blocked_roles' => [],
+        ]);
+
+        $this->actingAsCognito($user)->post(route('cognito.settings.update'), $values)
+            ->assertRedirectToRoute('dashboard')
+            ->assertSessionHas('status');
+        $this->assertFileExists($this->app->environmentFilePath());
+        $this->get(route('dashboard'))->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->component('dashboard')
+            ->where('auth.user.id', $user->id));
+    }
+
+    public function test_invalid_cognito_settings_return_to_the_settings_page(): void
+    {
+        Gate::define('cognito-manage-settings', fn (User $user): bool => true);
+
+        $this->actingAsCognito(User::factory()->create())->post(route('cognito.settings.update'))
+            ->assertRedirectToRoute('cognito.settings')
+            ->assertSessionHasErrors('region');
     }
 
     public function test_login_preserves_a_same_app_intended_page(): void
@@ -373,14 +406,24 @@ class CognitoAuthenticationTest extends TestCase
 
         $this->actingAs($user)
             ->post(route('cognito.logout'), [], ['X-Inertia' => 'true'])
-            ->assertConflict()->assertHeader('X-Inertia-Location', route('cognito.signed-out'));
+            ->assertConflict()->assertHeader('X-Inertia-Location', route('cognito.login'));
 
         $this->assertGuest();
     }
 
-    public function test_signed_out_page_does_not_automatically_start_login(): void
+    public function test_browser_logout_redirects_to_login_without_remote_configuration(): void
     {
-        $this->get(route('cognito.signed-out'))->assertOk()->assertSee('Signed out');
+        config(['cognito.domain' => '']);
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->post(route('logout'))->assertRedirect(route('cognito.login'));
+
+        $this->assertGuest();
+    }
+
+    public function test_signed_out_return_redirects_to_login(): void
+    {
+        $this->get(route('cognito.signed-out'))->assertRedirect(route('cognito.login'));
 
         $this->assertGuest();
         Http::assertNothingSent();

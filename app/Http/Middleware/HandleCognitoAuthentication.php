@@ -30,14 +30,16 @@ class HandleCognitoAuthentication
 
         $response = $next($request);
 
-        if ($request->routeIs($prefix.'*', 'logout') && $request->header('X-Inertia')) {
-            if ($response instanceof RedirectResponse) {
-                return Inertia::location($response->getTargetUrl());
-            }
+        if ($request->routeIs($prefix.'settings.update') && $response instanceof RedirectResponse && $response->isRedirect(url('/'))) {
+            $response->setTargetUrl(route('dashboard'));
+        }
 
-            if ($request->routeIs($prefix.'logout', 'logout') && $response->isSuccessful()) {
-                return Inertia::location(route($prefix.'signed-out'));
-            }
+        if ($request->routeIs($prefix.'signed-out', $prefix.'logout', 'logout') && $response->isSuccessful()) {
+            $response = to_route($prefix.'login');
+        }
+
+        if ($request->routeIs($prefix.'*', 'logout') && $request->header('X-Inertia') && $response instanceof RedirectResponse) {
+            return Inertia::location($response->getTargetUrl());
         }
 
         return $response;

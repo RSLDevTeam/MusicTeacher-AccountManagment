@@ -9,7 +9,7 @@ use Laravel\Fortify\Http\Controllers\VerifyEmailController;
 use RSL\LaravelCognito\Http\Controllers\AuthenticationController;
 use Symfony\Component\HttpFoundation\Response;
 
-Route::inertia('/', 'welcome')->name('home');
+Route::get('/', fn (): Response => to_route('login'))->name('home');
 
 Route::get('preview/dashboard', function (): \Inertia\Response {
     abort_unless(app()->environment('local'), 404);

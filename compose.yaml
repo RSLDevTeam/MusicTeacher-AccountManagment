@@ -13,7 +13,13 @@ x-laravel: &laravel
 services:
     app:
         <<: *laravel
-        command: php artisan serve --host=0.0.0.0 --port=8000
+        # Run Laravel's router directly so saving Cognito settings cannot restart PHP mid-request.
+        command:
+            - sh
+            - -c
+            - >-
+                cd public && exec php -S 0.0.0.0:8000
+                ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php
         ports:
             - '127.0.0.1:${APP_PORT:-8000}:8000'
         healthcheck:
