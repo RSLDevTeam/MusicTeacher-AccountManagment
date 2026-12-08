@@ -16,7 +16,7 @@
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0",
         "laravel/wayfinder": "^0.1.14",
-        "rsl/laravel-cognito": "1.0.0",
+        "rsl/laravel-cognito": "1.0.1",
         "tymon/jwt-auth": "^2.3"
     },
     "require-dev": {
@@ -107,10 +107,7 @@
     },
     "config": {
         "optimize-autoloader": true,
-        "preferred-install": {
-            "rsl/laravel-cognito": "source",
-            "*": "dist"
-        },
+        "preferred-install": "dist",
         "sort-packages": true,
         "allow-plugins": {
             "pestphp/pest-plugin": true,
@@ -122,6 +119,6 @@
     "repositories": [{
         "name": "cognito",
         "type": "vcs",
-        "url": "git@github.com:RSLDevTeam/Laravel-Cognito-Integration.git"
+        "url": "https://github.com/RSLDevTeam/Laravel-Cognito-Integration.git"
     }]
 }

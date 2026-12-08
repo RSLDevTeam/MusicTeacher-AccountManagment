@@ -14,9 +14,8 @@ This builds the development image, installs dependencies, prepares `.env`,
 generates the application key, starts MySQL, runs migrations, builds frontend
 assets, and starts the services.
 
-Load an SSH key authorized for the private Cognito repository before setup
-(see below). Dependency installation forwards the SSH agent temporarily; normal
-startup does not require an SSH agent or any Mac-specific socket.
+Setup downloads the Cognito package over HTTPS. Once its GitHub repository is
+public, setup needs no SSH key or GitHub credentials for the package.
 
 ### Windows (WSL 2)
 
@@ -26,18 +25,14 @@ Linux filesystem, such as `~/projects/musicteacher`, rather than under `/mnt/c`.
 Run setup and daily Docker commands in the Ubuntu terminal. No PHP, Composer,
 Node, npm, or database installation is needed on Windows or in Ubuntu.
 
-Start an agent in the same Ubuntu terminal and load your authorized SSH key:
+Run setup from the Ubuntu terminal:
 
 ```sh
-eval "$(ssh-agent -s)"
-ssh-add ~/.ssh/id_ed25519
 sh docker/setup.sh
 ```
 
-Use your actual key path if different. The helper forwards the WSL agent socket
-to the dependency-installation container. Native PowerShell and Git Bash are not
-supported for the setup script; open Ubuntu instead. macOS uses the same setup
-command with Docker Desktop's built-in SSH forwarding.
+Use Ubuntu with WSL 2 to run the setup script on Windows. macOS uses the same
+setup command.
 
 To verify on a Windows machine after setup:
 
@@ -152,37 +147,12 @@ Repository: [RSLDevTeam/Laravel-Cognito-Integration](https://github.com/RSLDevTe
 
 Environment variables: [.env.example (v0.2.0-rc.8)](https://github.com/RSLDevTeam/Laravel-Cognito-Integration/blob/v0.2.0-rc.8/.env.example)
 
-The installing account or SSH key needs access to the repository. The development
-image includes an SSH client and GitHub's published Ed25519 host key. The
-`docker/composer.sh` helper forwards the host SSH agent to a temporary container;
-private keys stay on the host.
-Load an authorized key into your host agent before installing (for example,
-`ssh-add --apple-use-keychain ~/.ssh/id_ed25519` on macOS).
-
-Rebuild and restart after updating the image or forwarding configuration:
+Composer downloads the version pinned in `composer.lock` as a ZIP over HTTPS.
+To reinstall project dependencies inside Docker after the repository is public:
 
 ```sh
-docker compose build app
-docker compose up -d
-sh docker/composer.sh --version
+sh docker/composer.sh install
 ```
-
-On Linux and WSL 2, the helper uses `SSH_AUTH_SOCK`. On macOS it uses Docker
-Desktop's `/run/host-services/ssh-auth.sock`. Set `DOCKER_SSH_AUTH_SOCK` to override
-that choice. The separate `docker/compose.ssh.yaml` is used only by the helper;
-normal `docker compose up -d` works without forwarding.
-
-Run the installation inside Docker:
-
-```sh
-sh docker/composer.sh config repositories.cognito vcs 'git@github.com:RSLDevTeam/Laravel-Cognito-Integration.git'
-sh docker/composer.sh config preferred-install.rsl/laravel-cognito source
-sh docker/composer.sh require 'rsl/laravel-cognito:0.2.0-rc.8' --with-all-dependencies
-```
-
-Composer installs this private package from source using SSH; other packages use
-distribution archives. This avoids requiring a separate GitHub API token for
-the private archive download.
 
 The Cognito variables from the package's linked example are included in this
 project's `.env.example`, with empty credential placeholders and callback URLs
