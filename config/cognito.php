@@ -21,6 +21,7 @@ return [
         'name_prefix' => env('COGNITO_ROUTE_NAME_PREFIX', 'cognito.'),
     ],
     'fallback' => env('COGNITO_FALLBACK', '/dashboard'),
+    'frontend_teacher_profile' => env('FRONTEND_TEACHER_PROFILE'),
     'attempt_limit' => (int) env('COGNITO_ATTEMPT_LIMIT', 5),
     'attempt_lifetime' => (int) env('COGNITO_ATTEMPT_LIFETIME', 300),
     'clock_skew' => (int) env('COGNITO_CLOCK_SKEW', 30),

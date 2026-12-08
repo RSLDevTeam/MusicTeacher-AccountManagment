@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class DashboardTest extends TestCase
@@ -36,12 +37,21 @@ class DashboardTest extends TestCase
         $response->assertRedirect(route('login'));
     }
 
-    public function test_authenticated_users_can_visit_the_dashboard()
+    public function test_authenticated_admins_can_visit_the_dashboard(): void
     {
         $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('admin', 'web'));
         $this->actingAsCognito($user);
 
         $response = $this->get(route('dashboard'));
         $response->assertOk();
+    }
+
+    public function test_authenticated_teachers_cannot_open_the_dashboard_directly(): void
+    {
+        $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('teacher', 'web'));
+
+        $this->actingAsCognito($user)->get(route('dashboard'))->assertForbidden();
     }
 }

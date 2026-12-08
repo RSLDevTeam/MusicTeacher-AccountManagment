@@ -33,8 +33,8 @@ Route::middleware(['auth', 'cognito'])->group(function () {
         ->middleware('throttle:6,1')->name('verification.send');
 });
 
-Route::middleware(['auth', 'cognito', 'verified'])->group(function () {
-    Route::inertia('dashboard', 'dashboard')->name('dashboard');
-});
+Route::inertia('dashboard', 'dashboard')
+    ->middleware(['auth', 'cognito', 'verified', 'can:view-dashboard'])
+    ->name('dashboard');
 
 require __DIR__.'/settings.php';

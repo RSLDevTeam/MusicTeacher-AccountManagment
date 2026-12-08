@@ -4,9 +4,11 @@ namespace App\Providers;
 
 use App\Auth\CognitoAccessPolicy;
 use App\Auth\CognitoUserResolver;
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
 use RSL\LaravelCognito\Contracts\AccessPolicy;
@@ -28,6 +30,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Gate::define('view-dashboard', fn (User $user): bool => $user->hasAnyRole('admin', 'administrator', 'super_admin'));
+
         $this->configureDefaults();
     }
 

@@ -142,7 +142,7 @@ class CognitoAuthenticationTest extends TestCase
         $this->assertTrue(Auth::user()->hasVerifiedEmail());
         Http::assertSentCount(2);
 
-        $this->get(route('dashboard'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        $this->get(route('appearance.edit'))->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('auth.user.email', 'teacher@example.test'));
     }
 
@@ -152,6 +152,7 @@ class CognitoAuthenticationTest extends TestCase
         $this->app->useBootstrapPath($this->directory);
         Gate::define('cognito-manage-settings', fn (User $user): bool => true);
         $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('admin', 'web'));
         $settings = app(WebsiteSettings::class);
         $values = array_replace($settings->values(), [
             'public_paths' => [],
@@ -213,12 +214,17 @@ class CognitoAuthenticationTest extends TestCase
         config([
             'cognito.roles.enabled' => true,
             'cognito.roles.map' => ['instructor' => ['teacher']],
+            'cognito.frontend_teacher_profile' => 'http://localhost:3000',
         ]);
         $role = Role::findOrCreate('teacher', 'web');
         $user = User::factory()->create();
         $this->link($user);
 
-        $this->completeLogin(['custom:user_role' => 'instructor'])->assertRedirect('/dashboard');
+        $this->withSession(['url.intended' => '/dashboard']);
+
+        $this->completeLogin(['custom:user_role' => 'instructor'])
+            ->assertRedirect('http://localhost:3000')
+            ->assertHeader('Referrer-Policy', 'no-referrer');
 
         $this->assertAuthenticatedAs($user);
         $this->assertDatabaseHas('model_has_roles', [
@@ -226,6 +232,42 @@ class CognitoAuthenticationTest extends TestCase
             'model_type' => $user->getMorphClass(),
             'model_id' => $user->id,
         ]);
+    }
+
+    public function test_admin_login_goes_to_the_dashboard_even_when_the_user_also_teaches(): void
+    {
+        config(['cognito.frontend_teacher_profile' => 'http://localhost:3000']);
+        $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('admin', 'web'), Role::findOrCreate('teacher', 'web'));
+        $this->link($user);
+        $this->withSession(['url.intended' => '/settings/appearance']);
+
+        $this->completeLogin()->assertRedirectToRoute('dashboard');
+        $this->assertAuthenticatedAs($user);
+    }
+
+    public function test_the_mapped_administrator_role_can_open_the_dashboard_after_login(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config([
+            'cognito.roles.enabled' => true,
+            'cognito.roles.map' => ['administrator' => ['administrator']],
+        ]);
+        Role::findOrCreate('administrator', 'web');
+
+        $this->completeLogin(['custom:user_role' => 'administrator'])->assertRedirectToRoute('dashboard');
+
+        $this->get(route('dashboard'))->assertOk();
+    }
+
+    public function test_teacher_login_reports_if_the_profile_url_is_unavailable(): void
+    {
+        config(['cognito.frontend_teacher_profile' => null]);
+        $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('teacher', 'web'));
+        $this->link($user);
+
+        $this->completeLogin()->assertServiceUnavailable()->assertHeaderMissing('Location');
     }
 
     public function test_new_accounts_use_the_configured_first_login_redirect(): void
