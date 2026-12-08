@@ -15,7 +15,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $response = $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->get(route('profile.edit'));
 
         $response->assertOk();
@@ -26,7 +26,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $response = $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->patch(route('profile.update'), [
                 'name' => 'Test User',
                 'email' => 'test@example.com',
@@ -48,7 +48,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->patch(route('profile.update'), [
                 'name' => 'Test User',
                 'email' => 'Test@Example.com',
@@ -66,7 +66,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $response = $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->from(route('profile.edit'))
             ->patch(route('profile.update'), [
                 'name' => 'Test User',
@@ -83,7 +83,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $response = $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->patch(route('profile.update'), [
                 'name' => 'Test User',
                 'email' => $user->email,
@@ -101,7 +101,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $response = $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->delete(route('profile.destroy'), [
                 'password' => 'password',
             ]);
@@ -119,7 +119,7 @@ class ProfileUpdateTest extends TestCase
         $user = User::factory()->create();
 
         $response = $this
-            ->actingAs($user)
+            ->actingAsCognito($user)
             ->from(route('profile.edit'))
             ->delete(route('profile.destroy'), [
                 'password' => 'wrong-password',

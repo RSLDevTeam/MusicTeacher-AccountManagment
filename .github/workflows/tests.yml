@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   ci:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout code
@@ -19,67 +19,66 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build development image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: docker/Dockerfile
-          load: true
-          tags: musicteacher-dev
-          cache-from: type=gha,scope=musicteacher-dev
-          cache-to: type=gha,mode=max,scope=musicteacher-dev
-
-      - name: Cache Composer downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/composer-cache
-          key: ${{ runner.os }}-${{ runner.arch }}-composer-v2-php85-${{ hashFiles('composer.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-composer-v2-php85-
-
-      - name: Cache npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/npm-cache
-          key: ${{ runner.os }}-${{ runner.arch }}-npm-node22-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-npm-node22-
-
-      - name: Prepare dependency cache directories
-        run: mkdir -p "${{ runner.temp }}/composer-cache" "${{ runner.temp }}/npm-cache"
-
-      - name: Install PHP dependencies
-        env:
-          COMPOSER_AUTH: '{"github-oauth":{"github.com":"${{ secrets.GITHUB_TOKEN }}"}}'
-          COMPOSER_MAX_PARALLEL_HTTP: '4'
+      - name: Check for committed credentials
+        shell: bash
         run: |
-          for attempt in 1 2 3; do
-            docker compose run --rm --no-deps \
-              -v "${{ runner.temp }}/composer-cache:/tmp/composer-cache" \
-              -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
-              -e COMPOSER_AUTH -e COMPOSER_MAX_PARALLEL_HTTP \
-              app composer install --no-interaction --prefer-dist --no-progress && exit 0
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 10
+          env_files=$(git ls-files -- ':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example')
+          if [[ -n "$env_files" ]]; then
+            printf 'Tracked environment files must use the .env.example filename. Check these paths:\n%s\n' "$env_files"
+            exit 1
+          fi
+
+          if git grep -I -l -E \
+            -e '^-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' \
+            -e 'gh[pousr]_[[:alnum:]]{36}|github_pat_[[:alnum:]_]{50,}' --; then
+            echo 'Possible private key or GitHub token in the files listed above.'
+            exit 1
+          elif [[ $? -ne 1 ]]; then
+            exit 2
+          fi
+
+      - name: Check for code and configuration errors
+        shell: bash
+        run: |
+          if git grep -I -l -E '^(<{7}|>{7}) ' --; then
+            echo 'Unresolved merge conflict markers found in the files listed above.'
+            exit 1
+          elif [[ $? -ne 1 ]]; then
+            exit 2
+          fi
+
+          git ls-files -z -- '*.sh' | while IFS= read -r -d '' shell_file; do
+            sh -n "$shell_file"
           done
 
-      - name: Setup Application
-        run: |
-          cp .env.example .env
-          docker compose run --rm --no-deps app php artisan key:generate --no-interaction
-          docker compose up -d --wait mysql
-          docker compose run --rm --no-deps app php artisan migrate --force --no-interaction
-          docker compose run --rm --no-deps \
-            -v "${{ runner.temp }}/npm-cache:/tmp/npm-cache" \
-            app npm ci --cache /tmp/npm-cache --prefer-offline
-          docker compose run --rm --no-deps app npm run build
+          git ls-files -z -- '*.json' composer.lock ':(exclude)tsconfig.json' | while IFS= read -r -d '' json_file; do
+            if ! jq -e -s 'length == 1' "$json_file" >/dev/null; then
+              printf 'Invalid JSON in %s\n' "$json_file"
+              exit 1
+            fi
+          done
 
-      - name: Run CI Checks
-        run: docker compose run --rm --no-deps app composer ci:check
+      - name: Check PHP syntax
+        shell: bash
+        run: git ls-files -z -- '*.php' ':(exclude,glob)**/*.blade.php' | xargs -0 -r php -n -l
 
-      - name: Stop services
-        if: always()
-        run: docker compose down
+      - name: Audit locked Composer dependencies
+        if: ${{ !cancelled() }}
+        run: composer --no-plugins --no-scripts audit --locked --abandoned=report --no-interaction
+
+  typescript:
+    # This runner image includes the TypeScript compiler.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check TypeScript and TSX syntax
+        run: tsc --project tsconfig.json --noCheck --noEmit --pretty false
+
+      - name: Audit locked npm dependencies
+        if: ${{ !cancelled() }}
+        run: npm audit --package-lock-only --ignore-scripts

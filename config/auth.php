@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\API\ApiUser;
 use App\Models\User;
 
 return [
@@ -33,7 +34,7 @@ return [
     | users are actually retrieved out of your database or other storage
     | system used by the application. Typically, Eloquent is utilized.
     |
-    | Supported: "session"
+    | Supported: "session", "jwt"
     |
     */
 
@@ -41,6 +42,10 @@ return [
         'web' => [
             'driver' => 'session',
             'provider' => 'users',
+        ],
+        'api' => [
+            'driver' => 'jwt',
+            'provider' => 'api_users',
         ],
     ],
 
@@ -65,6 +70,10 @@ return [
         'users' => [
             'driver' => 'eloquent',
             'model' => env('AUTH_MODEL', User::class),
+        ],
+        'api_users' => [
+            'driver' => 'eloquent',
+            'model' => ApiUser::class,
         ],
 
         // 'users' => [

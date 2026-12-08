@@ -25,7 +25,7 @@ class EmailVerificationTest extends TestCase
     {
         $user = User::factory()->unverified()->create();
 
-        $response = $this->actingAs($user)->get(route('verification.notice'));
+        $response = $this->actingAsCognito($user)->get(route('verification.notice'));
 
         $response->assertOk();
     }
@@ -34,7 +34,7 @@ class EmailVerificationTest extends TestCase
     {
         $user = User::factory()->unverified()->create();
 
-        $response = $this->actingAs($user)->get(route('appearance.edit'));
+        $response = $this->actingAsCognito($user)->get(route('appearance.edit'));
 
         $response->assertRedirect(route('verification.notice'));
     }
@@ -51,7 +51,7 @@ class EmailVerificationTest extends TestCase
             ['id' => $user->id, 'hash' => sha1($user->email)],
         );
 
-        $response = $this->actingAs($user)->get($verificationUrl);
+        $response = $this->actingAsCognito($user)->get($verificationUrl);
 
         Event::assertDispatched(Verified::class);
 
@@ -71,7 +71,7 @@ class EmailVerificationTest extends TestCase
             ['id' => $user->id, 'hash' => sha1('wrong-email')],
         );
 
-        $this->actingAs($user)->get($verificationUrl);
+        $this->actingAsCognito($user)->get($verificationUrl);
 
         Event::assertNotDispatched(Verified::class);
         $this->assertFalse($user->fresh()->hasVerifiedEmail());
@@ -89,7 +89,7 @@ class EmailVerificationTest extends TestCase
             ['id' => 123, 'hash' => sha1($user->email)],
         );
 
-        $this->actingAs($user)->get($verificationUrl);
+        $this->actingAsCognito($user)->get($verificationUrl);
 
         Event::assertNotDispatched(Verified::class);
         $this->assertFalse($user->fresh()->hasVerifiedEmail());
@@ -101,7 +101,7 @@ class EmailVerificationTest extends TestCase
 
         Event::fake();
 
-        $response = $this->actingAs($user)->get(route('verification.notice'));
+        $response = $this->actingAsCognito($user)->get(route('verification.notice'));
 
         Event::assertNotDispatched(Verified::class);
         $response->assertRedirect(route('dashboard', absolute: false));
@@ -119,7 +119,7 @@ class EmailVerificationTest extends TestCase
             ['id' => $user->id, 'hash' => sha1($user->email)],
         );
 
-        $this->actingAs($user)->get($verificationUrl)
+        $this->actingAsCognito($user)->get($verificationUrl)
             ->assertRedirect(route('dashboard', absolute: false).'?verified=1');
 
         Event::assertNotDispatched(Verified::class);

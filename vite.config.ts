@@ -29,6 +29,8 @@ export default defineConfig({
         },
         watch: {
             ignored: [
+                // The Cognito settings form rewrites .env before redirecting.
+                '**/.env',
                 '**/.agents/**',
                 '**/.claude/**',
                 '**/.cursor/**',

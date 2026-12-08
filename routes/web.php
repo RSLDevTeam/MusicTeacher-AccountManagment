@@ -9,7 +9,13 @@ use Laravel\Fortify\Http\Controllers\VerifyEmailController;
 use RSL\LaravelCognito\Http\Controllers\AuthenticationController;
 use Symfony\Component\HttpFoundation\Response;
 
-Route::inertia('/', 'welcome')->name('home');
+Route::get('/', fn (): Response => to_route('login'))->name('home');
+
+Route::get('preview/dashboard', function (): \Inertia\Response {
+    abort_unless(app()->environment('local'), 404);
+
+    return Inertia::render('dashboard');
+})->name('dashboard.preview');
 
 Route::get('login', function (Request $request): Response {
     $destination = route(config('cognito.routes.name_prefix').'login');
@@ -19,7 +25,7 @@ Route::get('login', function (Request $request): Response {
 
 Route::post('logout', [AuthenticationController::class, 'logout'])->block(120, 10)->name('logout');
 
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', 'cognito'])->group(function () {
     Route::get('email/verify', EmailVerificationPromptController::class)->name('verification.notice');
     Route::get('email/verify/{id}/{hash}', VerifyEmailController::class)
         ->middleware(['signed', 'throttle:6,1'])->name('verification.verify');
@@ -27,8 +33,8 @@ Route::middleware('auth')->group(function () {
         ->middleware('throttle:6,1')->name('verification.send');
 });
 
-Route::middleware(['auth', 'verified'])->group(function () {
-    Route::inertia('dashboard', 'dashboard')->name('dashboard');
-});
+Route::inertia('dashboard', 'dashboard')
+    ->middleware(['auth', 'cognito', 'verified', 'can:view-dashboard'])
+    ->name('dashboard');
 
 require __DIR__.'/settings.php';

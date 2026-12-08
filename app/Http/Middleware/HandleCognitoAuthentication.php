@@ -2,9 +2,11 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -30,14 +32,36 @@ class HandleCognitoAuthentication
 
         $response = $next($request);
 
-        if ($request->routeIs($prefix.'*', 'logout') && $request->header('X-Inertia')) {
-            if ($response instanceof RedirectResponse) {
-                return Inertia::location($response->getTargetUrl());
-            }
+        if ($request->routeIs($prefix.'callback') && $response instanceof RedirectResponse) {
+            $user = $request->user($request->session()->get('cognito.authenticated.guard'));
 
-            if ($request->routeIs($prefix.'logout', 'logout') && $response->isSuccessful()) {
-                return Inertia::location(route($prefix.'signed-out'));
+            if ($user instanceof User && Gate::forUser($user)->allows('view-dashboard')) {
+                $response->setTargetUrl(route('dashboard'));
+            } elseif ($user instanceof User && $user->hasRole('teacher')) {
+                $destination = config('cognito.frontend_teacher_profile');
+
+                abort_unless(
+                    is_string($destination) && filter_var($destination, FILTER_VALIDATE_URL)
+                        && in_array(parse_url($destination, PHP_URL_SCHEME), ['http', 'https'], true),
+                    503,
+                    'The teacher profile is currently unavailable.',
+                    ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'],
+                );
+
+                $response->setTargetUrl($destination);
             }
+        }
+
+        if ($request->routeIs($prefix.'settings.update') && $response instanceof RedirectResponse && $response->isRedirect(url('/'))) {
+            $response->setTargetUrl(route('dashboard'));
+        }
+
+        if ($request->routeIs($prefix.'signed-out', $prefix.'logout', 'logout') && $response->isSuccessful()) {
+            $response = to_route($prefix.'login');
+        }
+
+        if ($request->routeIs($prefix.'*', 'logout') && $request->header('X-Inertia') && $response instanceof RedirectResponse) {
+            return Inertia::location($response->getTargetUrl());
         }
 
         return $response;
