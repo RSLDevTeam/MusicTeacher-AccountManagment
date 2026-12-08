@@ -9,6 +9,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -17,6 +18,7 @@ use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Clock\ClockInterface;
+use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\TestCase;
 
@@ -71,6 +73,32 @@ class CognitoAuthenticationTest extends TestCase
 
     public function test_login_redirects_to_cognito(): void
     {
+        $this->get(route('login'))->assertRedirect(route('cognito.login'));
+    }
+
+    public function test_a_busy_session_returns_a_retry_response_until_its_lock_is_released(): void
+    {
+        config(['session.block_wait_seconds' => 0]);
+        $this->withSession([]);
+        $sessionId = $this->app['session']->getId();
+        $this->withCookie(config('session.cookie'), $sessionId);
+        $lock = Cache::store('file')->lock('session:'.$sessionId, 120);
+        $this->assertTrue($lock->get());
+
+        try {
+            $this->get(route('login'))
+                ->assertServiceUnavailable()
+                ->assertHeader('Retry-After', '2')
+                ->assertSee('This session is busy.');
+
+            $this->withCredentials()->getJson(route('login'))
+                ->assertServiceUnavailable()
+                ->assertHeader('Retry-After', '2')
+                ->assertJsonPath('message', 'This session is busy. Wait a moment, then try again.');
+        } finally {
+            $lock->release();
+        }
+
         $this->get(route('login'))->assertRedirect(route('cognito.login'));
     }
 
@@ -145,6 +173,26 @@ class CognitoAuthenticationTest extends TestCase
         $this->assertDatabaseHas('users', ['id' => $user->id, 'email' => 'teacher@example.test', 'name' => 'Music Teacher']);
         $this->assertDatabaseCount('users', 1);
         $this->assertDatabaseCount('cognito_identities', 1);
+    }
+
+    public function test_returning_cognito_user_receives_the_mapped_local_role(): void
+    {
+        config([
+            'cognito.roles.enabled' => true,
+            'cognito.roles.map' => ['instructor' => ['teacher']],
+        ]);
+        $role = Role::findOrCreate('teacher', 'web');
+        $user = User::factory()->create();
+        $this->link($user);
+
+        $this->completeLogin(['custom:user_role' => 'instructor'])->assertRedirect('/dashboard');
+
+        $this->assertAuthenticatedAs($user);
+        $this->assertDatabaseHas('model_has_roles', [
+            'role_id' => $role->id,
+            'model_type' => $user->getMorphClass(),
+            'model_id' => $user->id,
+        ]);
     }
 
     public function test_new_accounts_use_the_configured_first_login_redirect(): void

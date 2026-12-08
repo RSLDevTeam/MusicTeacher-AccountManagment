@@ -11,9 +11,12 @@ use Illuminate\Support\Str;
 use RSL\LaravelCognito\Contracts\UserResolver;
 use RSL\LaravelCognito\Data\VerifiedIdentity;
 use RSL\LaravelCognito\Exceptions\CognitoException;
+use RSL\LaravelCognito\Services\RoleRules;
 
 class CognitoUserResolver implements UserResolver
 {
+    public function __construct(private RoleRules $roles) {}
+
     public function resolve(VerifiedIdentity $identity): Authenticatable
     {
         if ($identity->emailVerified !== true || $identity->email === null
@@ -73,6 +76,8 @@ class CognitoUserResolver implements UserResolver
                     'updated_at' => now(),
                 ]);
             }
+
+            $this->roles->apply($user, $identity);
 
             return $user;
         }, 3);

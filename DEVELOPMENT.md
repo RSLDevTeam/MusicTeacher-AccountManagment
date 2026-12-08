@@ -104,6 +104,48 @@ Laravel Boost is installed as a development dependency. Run its MCP server with:
 docker compose exec -T app php artisan boost:mcp
 ```
 
+## API authentication
+
+The API uses a separate account table on the application's default database
+connection. The Docker defaults in `.env.example` point to the Compose MySQL
+service. Set `DB_CONNECTION=mysql`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`,
+`DB_USERNAME`, and `DB_PASSWORD` to the values for your environment. Keep
+`CACHE_STORE=database` so JWT revocations persist across requests and instances.
+The migrations also create `personal_access_tokens` for Guestlist schema parity.
+
+After installing dependencies for a fresh environment, generate a local signing
+secret and run the migrations. Generating a replacement secret invalidates
+previously issued tokens.
+
+```sh
+docker compose exec app php artisan jwt:secret --force --quiet
+docker compose exec app php artisan migrate
+docker compose exec app php artisan route:list --path=api -v
+```
+
+Set a different `JWT_SECRET` in each deployment environment and use the same
+secret across instances of that environment. The defaults are `JWT_TTL=2880`
+minutes, `JWT_ALGO=HS256`, `JWT_BLACKLIST_ENABLED=true`, and
+`JWT_BLACKLIST_GRACE_PERIOD=0`.
+
+Registration and login are public. Every API account has access to the same
+protected routes. `GET /api/me` returns the account associated with the bearer
+token, and `POST /api/logout` immediately revokes that token. Web sign-in
+continues to use Cognito.
+
+```sh
+api_base='http://localhost:8000/api'
+credentials='{"email":"integration@example.test","password":"replace-this-password"}'
+
+curl --json "$credentials" "$api_base/register"
+curl --json "$credentials" "$api_base/login"
+
+# Copy access_token from the login response.
+api_token='<access_token>'
+curl -H 'Accept: application/json' -H "Authorization: Bearer $api_token" "$api_base/me"
+curl -X POST -H 'Accept: application/json' -H "Authorization: Bearer $api_token" "$api_base/logout"
+```
+
 ## Cognito package
 
 Repository: [RSLDevTeam/Laravel-Cognito-Integration](https://github.com/RSLDevTeam/Laravel-Cognito-Integration)
