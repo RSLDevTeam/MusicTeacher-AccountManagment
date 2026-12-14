@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ddb9d075c563d75906d7cab9ae238c50",
+    "content-hash": "7555a824bbac91adf16cceadfecbc165",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -4533,16 +4533,16 @@
         },
         {
             "name": "rsl/laravel-cognito",
-            "version": "v1.0.1",
+            "version": "v1.0.4",
             "source": {
                 "type": "git",
                 "url": "https://github.com/RSLDevTeam/Laravel-Cognito-Integration.git",
-                "reference": "c8f7e5d20433b235d4800c2db30382ce35480a73"
+                "reference": "0a8de62155d8b36494d1330b7b8a733853526c78"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/RSLDevTeam/Laravel-Cognito-Integration/zipball/c8f7e5d20433b235d4800c2db30382ce35480a73",
-                "reference": "c8f7e5d20433b235d4800c2db30382ce35480a73",
+                "url": "https://api.github.com/repos/RSLDevTeam/Laravel-Cognito-Integration/zipball/0a8de62155d8b36494d1330b7b8a733853526c78",
+                "reference": "0a8de62155d8b36494d1330b7b8a733853526c78",
                 "shasum": ""
             },
             "require": {
@@ -4605,7 +4605,7 @@
                 "proprietary"
             ],
             "description": "Reusable Laravel session authentication for applications integrating with RSL self-hosted Cognito sign-in.",
-            "time": "2026-12-08T14:20:35+00:00"
+            "time": "2026-12-14T18:21:05+00:00"
         },
         {
             "name": "spatie/laravel-package-tools",
