@@ -1,0 +1,148 @@
+name: Deploy to Cloudways
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Cloudways environment
+        required: true
+        type: choice
+        default: staging
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudways
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.target }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the selected release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the release in Docker
+        shell: bash
+        run: |
+          release_dir=$(mktemp -d "$RUNNER_TEMP/cloudways.XXXXXXXX")
+          git archive HEAD | tar -x -C "$release_dir"
+
+          docker compose build app
+          docker compose run --rm --no-deps -T \
+            --volume "$release_dir:/release" --workdir /release app sh -ec '
+              composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
+              npm ci
+              npm run build
+              test -s public/build/manifest.json
+              tar -czf cloudways-release.tar.gz app artisan bootstrap composer.json composer.lock \
+                config database public resources routes vendor
+            '
+          mv "$release_dir/cloudways-release.tar.gz" "$RUNNER_TEMP/cloudways-release.tar.gz"
+
+      - name: Upload and install the release
+        shell: bash
+        env:
+          CLOUDWAYS_HOST: ${{ secrets.CLOUDWAYS_HOST }}
+          CLOUDWAYS_PORT: ${{ secrets.CLOUDWAYS_PORT }}
+          CLOUDWAYS_USER: ${{ secrets.CLOUDWAYS_USER }}
+          CLOUDWAYS_APP_PATH: ${{ secrets.CLOUDWAYS_APP_PATH }}
+          CLOUDWAYS_URL: ${{ vars.CLOUDWAYS_URL }}
+          CLOUDWAYS_SSH_PRIVATE_KEY: ${{ secrets.CLOUDWAYS_SSH_PRIVATE_KEY }}
+          CLOUDWAYS_KNOWN_HOSTS: ${{ vars.CLOUDWAYS_KNOWN_HOSTS }}
+        run: |
+          : "${CLOUDWAYS_HOST:?Set the Cloudways SSH hostname or IP}"
+          : "${CLOUDWAYS_PORT:?Set the Cloudways SSH port}"
+          : "${CLOUDWAYS_USER:?Set the Cloudways application SSH username}"
+          : "${CLOUDWAYS_APP_PATH:?Set the absolute path to the application public_html directory}"
+          : "${CLOUDWAYS_URL:?Set the application HTTPS URL}"
+          : "${CLOUDWAYS_SSH_PRIVATE_KEY:?Set the Cloudways application SSH private key secret}"
+          : "${CLOUDWAYS_KNOWN_HOSTS:?Set the verified Cloudways SSH host key}"
+          [[ "$CLOUDWAYS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$CLOUDWAYS_PORT" =~ ^[1-9][0-9]{0,4}$ && "$CLOUDWAYS_PORT" -le 65535 ]]
+          [[ "$CLOUDWAYS_USER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]
+          [[ "$CLOUDWAYS_APP_PATH" =~ ^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+/public_html$ ]]
+          [[ "$CLOUDWAYS_URL" =~ ^https://[a-zA-Z0-9.-]+/?$ ]]
+
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          umask 077
+          printf '%s\n' "$CLOUDWAYS_SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$CLOUDWAYS_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh_options=(
+            -i "$ssh_dir/key" -p "$CLOUDWAYS_PORT" -o IdentitiesOnly=yes -o BatchMode=yes
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
+            -o ConnectTimeout=15
+          )
+          server="$CLOUDWAYS_USER@$CLOUDWAYS_HOST"
+          incoming=$(ssh "${ssh_options[@]}" "$server" 'mktemp -d /tmp/musicteacher.XXXXXXXX')
+          [[ "$incoming" =~ ^/tmp/musicteacher\.[a-zA-Z0-9]+$ ]]
+          trap 'ssh "${ssh_options[@]}" "$server" "rm -rf -- $incoming" || true; rm -rf -- "$ssh_dir"' EXIT
+          ssh "${ssh_options[@]}" "$server" "cat > '$incoming/release.tar.gz'" < "$RUNNER_TEMP/cloudways-release.tar.gz"
+
+          ssh "${ssh_options[@]}" "$server" bash -s -- "$CLOUDWAYS_APP_PATH" "$incoming" "$CLOUDWAYS_URL" <<'REMOTE'
+          set -euo pipefail
+          app_path=$1
+          incoming=$2
+          app_url=${3%/}
+          cd "$app_path"
+          test -s .env || { echo 'Configure the server-side Laravel .env before deploying.'; exit 1; }
+          grep -Eq '^APP_KEY=base64:[A-Za-z0-9+/]+=*$' .env || { echo 'Set the Laravel APP_KEY before deploying.'; exit 1; }
+          grep -Eq '^JWT_SECRET=[^[:space:]]+' .env || { echo 'Set the application JWT_SECRET before deploying.'; exit 1; }
+          grep -qx 'APP_DEBUG=false' .env || { echo 'Set APP_DEBUG=false before deploying.'; exit 1; }
+
+          mkdir -p public
+          marker="deploy-check-${incoming##*.}.txt"
+          trap 'rm -f -- "$app_path/public/$marker"' EXIT
+          printf '%s' "$marker" > "public/$marker"
+          if [[ "$(curl -fsS --max-time 15 "$app_url/$marker")" != "$marker" ]]; then
+            echo 'Set the Cloudways webroot to public and verify the application HTTPS URL.'
+            exit 1
+          fi
+          rm -- "public/$marker"
+          trap - EXIT
+
+          mkdir "$incoming/files"
+          tar -xzf "$incoming/release.tar.gz" -C "$incoming/files"
+          php -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80700 ? 0 : 1);' ||
+            { echo 'Use the application PHP CLI with PHP 8.4.1 through 8.6.'; exit 1; }
+          php -r 'exit(extension_loaded("pdo_mysql") ? 0 : 1);' ||
+            { echo 'Enable the pdo_mysql extension for the application PHP CLI.'; exit 1; }
+          php -r 'require $argv[1];' "$incoming/files/vendor/autoload.php"
+
+          mkdir -p bootstrap/cache storage/app/private storage/app/public storage/framework/cache/data \
+            storage/framework/sessions storage/framework/views storage/logs
+          if [[ -f artisan ]]; then
+            php artisan down --no-interaction
+          fi
+
+          rsync -rlt --delay-updates --delete-delay \
+            --exclude='/bootstrap/cache/***' --exclude='/public/.well-known/***' \
+            --exclude='/public/storage' \
+            --include='/app/***' --include='/artisan' --include='/bootstrap/***' \
+            --include='/composer.json' --include='/composer.lock' --include='/config/***' \
+            --include='/database/***' --include='/public/***' --include='/resources/***' \
+            --include='/routes/***' --include='/vendor/***' --exclude='/*' \
+            "$incoming/files/" "$app_path/"
+
+          php artisan config:clear --no-interaction
+          php artisan route:clear --no-interaction
+          php artisan event:clear --no-interaction
+          php artisan view:clear --no-interaction
+          php artisan package:discover --no-interaction
+          php artisan migrate --force --no-interaction
+          php artisan queue:restart --no-interaction
+          php artisan up --no-interaction
+          REMOTE
+
+          curl --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
+            "${CLOUDWAYS_URL%/}/up" > /dev/null
