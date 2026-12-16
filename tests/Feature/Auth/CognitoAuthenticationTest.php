@@ -246,6 +246,34 @@ class CognitoAuthenticationTest extends TestCase
         $this->assertAuthenticatedAs($user);
     }
 
+    public function test_musicteacher_sign_in_returns_administrators_to_the_frontend_home(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/home/']);
+        $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('administrator', 'web'));
+        $this->link($user);
+
+        $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
+        $this->completeLogin()->assertRedirect('http://localhost:3000/home/');
+        $this->getJson(route('musicteacher.home'))->assertExactJson([
+            'name' => $user->fresh()->name,
+            'canViewAdministration' => true,
+        ]);
+    }
+
+    public function test_musicteacher_home_requires_sign_in_and_supports_users_without_admin_access(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/home/']);
+
+        $this->getJson(route('musicteacher.home'))->assertUnauthorized();
+        $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
+        $this->completeLogin()->assertRedirect('http://localhost:3000/home/');
+        $this->getJson(route('musicteacher.home'))->assertJsonPath('canViewAdministration', false);
+        $this->get(route('dashboard'))->assertForbidden();
+    }
+
     public function test_the_mapped_administrator_role_can_open_the_dashboard_after_login(): void
     {
         $this->withConfirmedCognitoSetup();

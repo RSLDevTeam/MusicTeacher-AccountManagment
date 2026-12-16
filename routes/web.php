@@ -25,6 +25,22 @@ Route::get('login', function (Request $request): Response {
 
 Route::post('logout', [AuthenticationController::class, 'logout'])->block(120, 10)->name('logout');
 
+Route::get('auth/musicteacher', function (Request $request): Response {
+    abort_unless(config('cognito.frontend_home'), 404);
+    $request->session()->put('url.intended', '/home/');
+
+    return redirect(route(config('cognito.routes.name_prefix').'login', absolute: false));
+})->block(120, 10)->name('musicteacher.login');
+
+Route::get('api/v1/home', function (Request $request): Response {
+    abort_unless(config('cognito.frontend_home'), 404);
+
+    return response()->json([
+        'name' => $request->user()->name,
+        'canViewAdministration' => $request->user()->can('view-dashboard'),
+    ])->header('Cache-Control', 'private, no-store');
+})->middleware(['auth', 'cognito', 'verified'])->name('musicteacher.home');
+
 Route::middleware(['auth', 'cognito'])->group(function () {
     Route::get('email/verify', EmailVerificationPromptController::class)->name('verification.notice');
     Route::get('email/verify/{id}/{hash}', VerifyEmailController::class)

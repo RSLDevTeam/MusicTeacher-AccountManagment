@@ -175,6 +175,31 @@ state and requires a confidential app client with `COGNITO_CLIENT_SECRET`.
 This mode omits nonce and PKCE parameters. For direct Cognito, set it to `false`
 to use nonce validation and S256 PKCE.
 
+## Next.js signed-in Home
+
+Set `MUSICTEACHER_HOME_URL=http://localhost:3000/home/` in the local Laravel
+`.env`. Keep the existing local Cognito callback on port 8000. Start both
+apps and open `http://localhost:3000/home/`. Use `localhost` consistently in
+the browser so the same development session cookie reaches both ports.
+
+The Next.js server needs `MUSICTEACHER_LARAVEL_ORIGIN=http://localhost:8000`,
+`MUSICTEACHER_AUTH_ORIGIN=http://localhost:8000` and
+`MUSICTEACHER_SESSION_COOKIE` set to Laravel's configured session cookie
+name (see `SESSION_COOKIE` in `config/session.php`). Set the optional
+`MUSICTEACHER_ADMIN_URL=http://localhost:8000/dashboard` to show the staff
+link to administrators.
+
+For hosted environments, set `MUSICTEACHER_HOME_URL` to the HTTPS frontend
+URL ending in `/home/`. Route the browser's `/auth/musicteacher`,
+`/cognito/login` and `/cognito/callback` paths on that frontend host to
+Laravel. Register the exact HTTPS callback with the environment's Cognito
+client. Preserve Laravel's session cookies and OAuth redirects on these
+paths and bypass caching. Use a host-only, secure, HttpOnly session cookie,
+keep `MUSICTEACHER_AUTH_ORIGIN` unset for same-origin browser sign-in, and
+configure the Laravel upstream and cookie name as server-only Worker
+settings. The Next.js server reads `GET /api/v1/home` directly from that
+upstream. Direct Laravel sign-in retains its existing destinations.
+
 ## Development tools
 
 The Laravel installer and Laravel Cloud CLI are installed inside the development

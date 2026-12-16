@@ -35,7 +35,9 @@ class HandleCognitoAuthentication
         if ($request->routeIs($prefix.'callback') && $response instanceof RedirectResponse) {
             $user = $request->user($request->session()->get('cognito.authenticated.guard'));
 
-            if ($user instanceof User && Gate::forUser($user)->allows('view-dashboard')) {
+            if ($user instanceof User && $response->getTargetUrl() === '/home/' && ($destination = config('cognito.frontend_home'))) {
+                $response->setTargetUrl($destination);
+            } elseif ($user instanceof User && Gate::forUser($user)->allows('view-dashboard')) {
                 $response->setTargetUrl(route('dashboard'));
             } elseif ($user instanceof User && $user->hasRole('teacher')) {
                 $destination = config('cognito.frontend_teacher_profile');
