@@ -32,12 +32,22 @@ Route::get('auth/musicteacher', function (Request $request): Response {
     return redirect(route(config('cognito.routes.name_prefix').'login', absolute: false));
 })->block(120, 10)->name('musicteacher.login');
 
+Route::post('auth/musicteacher/logout', function (Request $request, AuthenticationController $authentication): Response {
+    abort_unless(config('cognito.frontend_home'), 404);
+
+    $response = $authentication->logout($request);
+    $request->session()->put('musicteacher.signed_out', true);
+
+    return $response->header('Cache-Control', 'no-store');
+})->block(120, 10)->name('musicteacher.logout');
+
 Route::get('api/v1/home', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
 
     return response()->json([
         'name' => $request->user()->name,
         'canViewAdministration' => $request->user()->can('view-dashboard'),
+        'csrfToken' => $request->session()->token(),
     ])->header('Cache-Control', 'private, no-store');
 })->middleware(['auth', 'cognito', 'verified'])->name('musicteacher.home');
 

@@ -259,7 +259,22 @@ class CognitoAuthenticationTest extends TestCase
         $this->getJson(route('musicteacher.home'))->assertExactJson([
             'name' => $user->fresh()->name,
             'canViewAdministration' => true,
+            'csrfToken' => session()->token(),
         ]);
+    }
+
+    public function test_musicteacher_logout_ends_the_shared_session_and_returns_to_the_public_site(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/home/']);
+
+        $this->get(route('musicteacher.login'));
+        $this->completeLogin();
+        $this->post(route('musicteacher.logout'))
+            ->assertRedirect('https://test.auth.eu-west-2.amazoncognito.com/logout?client_id=testclient&logout_uri=http%3A%2F%2Flocalhost%2Fcognito%2Fsigned-out');
+        $this->assertGuest();
+        $this->get(route('cognito.signed-out'))->assertRedirect('http://localhost:3000/');
+        $this->getJson(route('musicteacher.home'))->assertUnauthorized();
     }
 
     public function test_musicteacher_home_requires_sign_in_and_supports_users_without_admin_access(): void

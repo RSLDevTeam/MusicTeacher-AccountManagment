@@ -191,8 +191,9 @@ link to administrators.
 
 For hosted environments, set `MUSICTEACHER_HOME_URL` to the HTTPS frontend
 URL ending in `/home/`. Route the browser's `/auth/musicteacher`,
-`/cognito/login` and `/cognito/callback` paths on that frontend host to
-Laravel. Register the exact HTTPS callback with the environment's Cognito
+`/auth/musicteacher/logout`, `/cognito/login`, `/cognito/callback` and
+`/cognito/signed-out` paths on that frontend host to Laravel. Register the
+exact HTTPS callback and sign-out URLs with the environment's Cognito
 client. Preserve Laravel's session cookies and OAuth redirects on these
 paths and bypass caching. Use a host-only, secure, HttpOnly session cookie,
 keep `MUSICTEACHER_AUTH_ORIGIN` unset for same-origin browser sign-in, and

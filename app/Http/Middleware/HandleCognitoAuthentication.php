@@ -7,6 +7,7 @@ use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -56,6 +57,11 @@ class HandleCognitoAuthentication
 
         if ($request->routeIs($prefix.'settings.update') && $response instanceof RedirectResponse && $response->isRedirect(url('/'))) {
             $response->setTargetUrl(route('dashboard'));
+        }
+
+        if ($request->routeIs($prefix.'signed-out', 'musicteacher.logout') && $response->isSuccessful()
+            && $request->session()->pull('musicteacher.signed_out') && ($home = config('cognito.frontend_home'))) {
+            return redirect(Str::beforeLast(rtrim($home, '/'), '/home').'/')->header('Cache-Control', 'no-store');
         }
 
         if ($request->routeIs($prefix.'signed-out', $prefix.'logout', 'logout') && $response->isSuccessful()) {
