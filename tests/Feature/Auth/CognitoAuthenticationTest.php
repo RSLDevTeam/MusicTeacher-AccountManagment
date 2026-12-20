@@ -19,6 +19,8 @@ use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Clock\ClockInterface;
+use RSL\LaravelCognito\Contracts\UserResolver;
+use RSL\LaravelCognito\Data\VerifiedIdentity;
 use RSL\LaravelCognito\Services\WebsiteSettings;
 use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpFoundation\Response;
@@ -249,24 +251,65 @@ class CognitoAuthenticationTest extends TestCase
     public function test_musicteacher_sign_in_returns_administrators_to_the_frontend_home(): void
     {
         $this->withConfirmedCognitoSetup();
-        config(['cognito.frontend_home' => 'http://localhost:3000/home/']);
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
         $user = User::factory()->create();
         $user->assignRole(Role::findOrCreate('administrator', 'web'));
         $this->link($user);
 
         $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
-        $this->completeLogin()->assertRedirect('http://localhost:3000/home/');
+        $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
         $this->getJson(route('musicteacher.home'))->assertExactJson([
             'name' => $user->fresh()->name,
             'canViewAdministration' => true,
             'csrfToken' => session()->token(),
+            'teacherProfile' => null,
         ]);
+    }
+
+    public function test_imported_teacher_profile_links_once_and_survives_an_email_change(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $profile = [
+            'wordpress_user_id' => 312,
+            'email' => 'Teacher@example.test',
+            'slug' => 'example-teacher',
+        ];
+        $file = $this->directory.'/teacher-import.json';
+        file_put_contents($file, json_encode([$profile], JSON_THROW_ON_ERROR));
+        $this->artisan('musicteacher:import-teacher-profiles', ['file' => $file])->assertSuccessful();
+        $guid = DB::table('imported_teacher_profiles')->where('wordpress_user_id', 312)->value('guid');
+        $this->assertTrue(Str::isUuid($guid));
+        $this->artisan('musicteacher:import-teacher-profiles', ['file' => $file])->assertSuccessful();
+        $this->assertDatabaseCount('imported_teacher_profiles', 1);
+
+        $this->get(route('musicteacher.login'));
+        $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
+        $userId = auth()->id();
+        $this->getJson(route('musicteacher.home'))->assertJsonPath('teacherProfile.guid', $guid);
+
+        $resolver = app(UserResolver::class);
+        $claims = [
+            'iss' => 'https://cognito-idp.eu-west-2.amazonaws.com/eu-west-2_TEST',
+            'sub' => '11111111-1111-1111-1111-111111111111',
+            'email' => 'new-address@example.test',
+            'email_verified' => true,
+        ];
+        $returningUser = $resolver->resolve(new VerifiedIdentity($claims));
+        $this->assertSame($userId, $returningUser->getAuthIdentifier());
+
+        $secondUser = $resolver->resolve(new VerifiedIdentity(array_replace($claims, [
+            'sub' => '22222222-2222-2222-2222-222222222222',
+            'email' => $profile['email'],
+        ])));
+        $this->assertDatabaseMissing('imported_teacher_profiles', ['user_id' => $secondUser->getAuthIdentifier()]);
+        $this->assertDatabaseHas('imported_teacher_profiles', ['guid' => $guid, 'user_id' => $userId]);
     }
 
     public function test_musicteacher_logout_ends_the_shared_session_and_returns_to_the_public_site(): void
     {
         $this->withConfirmedCognitoSetup();
-        config(['cognito.frontend_home' => 'http://localhost:3000/home/']);
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
 
         $this->get(route('musicteacher.login'));
         $this->completeLogin();
@@ -280,11 +323,11 @@ class CognitoAuthenticationTest extends TestCase
     public function test_musicteacher_home_requires_sign_in_and_supports_users_without_admin_access(): void
     {
         $this->withConfirmedCognitoSetup();
-        config(['cognito.frontend_home' => 'http://localhost:3000/home/']);
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
 
         $this->getJson(route('musicteacher.home'))->assertUnauthorized();
         $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
-        $this->completeLogin()->assertRedirect('http://localhost:3000/home/');
+        $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
         $this->getJson(route('musicteacher.home'))->assertJsonPath('canViewAdministration', false);
         $this->get(route('dashboard'))->assertForbidden();
     }

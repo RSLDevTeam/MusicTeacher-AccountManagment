@@ -36,7 +36,7 @@ class HandleCognitoAuthentication
         if ($request->routeIs($prefix.'callback') && $response instanceof RedirectResponse) {
             $user = $request->user($request->session()->get('cognito.authenticated.guard'));
 
-            if ($user instanceof User && $response->getTargetUrl() === '/home/' && ($destination = config('cognito.frontend_home'))) {
+            if ($user instanceof User && $response->getTargetUrl() === '/rsl-awards/' && ($destination = config('cognito.frontend_home'))) {
                 $response->setTargetUrl($destination);
             } elseif ($user instanceof User && Gate::forUser($user)->allows('view-dashboard')) {
                 $response->setTargetUrl(route('dashboard'));
@@ -61,7 +61,7 @@ class HandleCognitoAuthentication
 
         if ($request->routeIs($prefix.'signed-out', 'musicteacher.logout') && $response->isSuccessful()
             && $request->session()->pull('musicteacher.signed_out') && ($home = config('cognito.frontend_home'))) {
-            return redirect(Str::beforeLast(rtrim($home, '/'), '/home').'/')->header('Cache-Control', 'no-store');
+            return redirect(Str::beforeLast(rtrim($home, '/'), '/rsl-awards').'/')->header('Cache-Control', 'no-store');
         }
 
         if ($request->routeIs($prefix.'signed-out', $prefix.'logout', 'logout') && $response->isSuccessful()) {

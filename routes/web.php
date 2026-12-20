@@ -1,6 +1,8 @@
 <?php
 
+use App\Http\Controllers\TeacherProfilePilotController;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use Laravel\Fortify\Http\Controllers\EmailVerificationNotificationController;
@@ -27,7 +29,7 @@ Route::post('logout', [AuthenticationController::class, 'logout'])->block(120, 1
 
 Route::get('auth/musicteacher', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
-    $request->session()->put('url.intended', '/home/');
+    $request->session()->put('url.intended', '/rsl-awards/');
 
     return redirect(route(config('cognito.routes.name_prefix').'login', absolute: false));
 })->block(120, 10)->name('musicteacher.login');
@@ -44,10 +46,15 @@ Route::post('auth/musicteacher/logout', function (Request $request, Authenticati
 Route::get('api/v1/home', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
 
+    $profile = DB::table('imported_teacher_profiles')
+        ->where('user_id', $request->user()->id)
+        ->first(['guid', 'wordpress_user_id', 'slug']);
+
     return response()->json([
         'name' => $request->user()->name,
         'canViewAdministration' => $request->user()->can('view-dashboard'),
         'csrfToken' => $request->session()->token(),
+        'teacherProfile' => $profile,
     ])->header('Cache-Control', 'private, no-store');
 })->middleware(['auth', 'cognito', 'verified'])->name('musicteacher.home');
 
@@ -57,6 +64,18 @@ Route::middleware(['auth', 'cognito'])->group(function () {
         ->middleware(['signed', 'throttle:6,1'])->name('verification.verify');
     Route::post('email/verification-notification', [EmailVerificationNotificationController::class, 'store'])
         ->middleware('throttle:6,1')->name('verification.send');
+});
+
+Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1')->controller(TeacherProfilePilotController::class)->group(function () {
+    Route::get('teacher-profile', 'edit')->name('teacher-profile.edit');
+    Route::post('teacher-profile', 'save')->name('teacher-profile.save');
+    Route::get('teacher-profile/photo', 'photo')->name('teacher-profile.photo');
+
+    Route::middleware('can:view-dashboard')->prefix('teacher-profile-reviews')->group(function () {
+        Route::get('/', 'queue')->name('teacher-profile.reviews');
+        Route::get('{review}/photo', 'reviewPhoto')->whereNumber('review')->name('teacher-profile.review-photo');
+        Route::post('{review}', 'decide')->whereNumber('review')->name('teacher-profile.decide');
+    });
 });
 
 Route::inertia('dashboard', 'dashboard')

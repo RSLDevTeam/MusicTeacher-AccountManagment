@@ -177,20 +177,20 @@ to use nonce validation and S256 PKCE.
 
 ## Next.js signed-in Home
 
-Set `MUSICTEACHER_HOME_URL=http://localhost:3000/home/` in the local Laravel
+Set `MUSICTEACHER_HOME_URL=http://localhost:3000/rsl-awards/` in the local Laravel
 `.env`. Keep the existing local Cognito callback on port 8000. Start both
-apps and open `http://localhost:3000/home/`. Use `localhost` consistently in
+apps and open `http://localhost:3000/rsl-awards/`. Use `localhost` consistently in
 the browser so the same development session cookie reaches both ports.
 
 The Next.js server needs `MUSICTEACHER_LARAVEL_ORIGIN=http://localhost:8000`,
 `MUSICTEACHER_AUTH_ORIGIN=http://localhost:8000` and
 `MUSICTEACHER_SESSION_COOKIE` set to Laravel's configured session cookie
-name (see `SESSION_COOKIE` in `config/session.php`). Set the optional
-`MUSICTEACHER_ADMIN_URL=http://localhost:8000/dashboard` to show the staff
-link to administrators.
+name (see `SESSION_COOKIE` in `config/session.php`). The signed-in Home
+links teachers to `/rsl-awards/teacher-profile/` and administrators to
+`/rsl-awards/profile-reviews/`. Both screens call Laravel server-side.
 
 For hosted environments, set `MUSICTEACHER_HOME_URL` to the HTTPS frontend
-URL ending in `/home/`. Route the browser's `/auth/musicteacher`,
+URL ending in `/rsl-awards/`. Route the browser's `/auth/musicteacher`,
 `/auth/musicteacher/logout`, `/cognito/login`, `/cognito/callback` and
 `/cognito/signed-out` paths on that frontend host to Laravel. Register the
 exact HTTPS callback and sign-out URLs with the environment's Cognito
@@ -200,6 +200,36 @@ keep `MUSICTEACHER_AUTH_ORIGIN` unset for same-origin browser sign-in, and
 configure the Laravel upstream and cookie name as server-only Worker
 settings. The Next.js server reads `GET /api/v1/home` directly from that
 upstream. Direct Laravel sign-in retains its existing destinations.
+
+### Pilot import for existing teachers
+
+After migrating the local database, put a reviewed JSON list of eligible
+WordPress profiles in Laravel's ignored `storage/app/private` directory.
+Use the legacy WordPress ID and published slug. Laravel generates a fresh
+profile GUID on first import and retains it on repeat imports.
+Use the pilot user's verified staging Cognito email for local testing.
+
+```json
+[
+  {
+    "wordpress_user_id": 312,
+    "email": "teacher@example.test",
+    "slug": "example-teacher"
+  }
+]
+```
+
+```sh
+docker compose exec -T app php artisan migrate
+docker compose exec -T app php artisan musicteacher:import-teacher-profiles storage/app/private/pilot-teachers.json
+```
+
+On the next successful Cognito sign-in, Laravel links the matching profile
+to the authenticated account. The link is retained when the sign-in email
+changes. Importing the same file again leaves existing links and records
+in place. Conflicting rows reject the batch. Until the public projection
+carries the new Laravel GUID, Home resolves the legacy profile by requiring
+both its WordPress ID and slug to match the existing D1 row.
 
 ## Development tools
 
@@ -212,3 +242,26 @@ Use `APP_PORT`, `VITE_PORT`, and `PHPMYADMIN_PORT` in `.env` to change host port
 If the application port changes, update `APP_URL` too. Rebuild after changes to
 `docker/Dockerfile` with `docker compose build app` and restart services using
 `docker compose up -d`.
+
+### Teacher profile photos
+
+The local pilot stores photos on Laravel's private disk. The website loads them
+through authenticated Laravel routes. MySQL stores the photo key in the draft
+and submitted review snapshot. A replacement gets a new key, so a pending review
+still shows the photo that was submitted.
+
+For a local migration, fetch a member by WordPress user ID from the same
+BuddyBoss members endpoint used by the website sync. Check that the returned
+ID matches and that the current portrait belongs to that user. Keep the source
+bundle under ignored `storage/app/private`. Save the original bytes as
+`<wordpress_user_id>.image` and list each result in `manifest.json`, for example
+`[{"wordpress_user_id":128,"status":"exported"}]`. Use `no_owned_avatar` for a
+missing or default photo and `source_unavailable` when a photo cannot be read.
+
+```sh
+docker compose exec -T app php artisan musicteacher:import-teacher-photos storage/app/private/teacher-photos --dry-run
+docker compose exec -T app php artisan musicteacher:import-teacher-photos storage/app/private/teacher-photos
+```
+
+The local importer preserves existing draft photos and submitted reviews on
+reruns. Hosted storage and bulk migration are deferred.

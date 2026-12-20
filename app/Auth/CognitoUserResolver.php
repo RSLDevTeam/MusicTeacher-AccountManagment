@@ -79,6 +79,15 @@ class CognitoUserResolver implements UserResolver
 
             $this->roles->apply($user, $identity);
 
+            $profiles = DB::table('imported_teacher_profiles');
+            if (! $profiles->clone()->where('user_id', $user->id)->exists()) {
+                $profiles->where('email', $email)->whereNull('linked_at')->whereNull('user_id')->update([
+                    'user_id' => $user->id,
+                    'linked_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
             return $user;
         }, 3);
     }
