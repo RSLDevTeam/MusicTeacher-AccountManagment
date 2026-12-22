@@ -69,11 +69,11 @@ Route::middleware(['auth', 'cognito'])->group(function () {
 Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1')->controller(TeacherProfilePilotController::class)->group(function () {
     Route::get('teacher-profile', 'edit')->name('teacher-profile.edit');
     Route::post('teacher-profile', 'save')->name('teacher-profile.save');
-    Route::get('teacher-profile/photo', 'photo')->name('teacher-profile.photo');
+    Route::get('teacher-profile/photo/{image?}', 'photo')->whereUuid('image')->name('teacher-profile.photo');
 
     Route::middleware('can:view-dashboard')->prefix('teacher-profile-reviews')->group(function () {
         Route::get('/', 'queue')->name('teacher-profile.reviews');
-        Route::get('{review}/photo', 'reviewPhoto')->whereNumber('review')->name('teacher-profile.review-photo');
+        Route::get('{review}/photo/{image?}', 'reviewPhoto')->whereUuid('image')->whereNumber('review')->name('teacher-profile.review-photo');
         Route::post('{review}', 'decide')->whereNumber('review')->name('teacher-profile.decide');
     });
 });

@@ -18,7 +18,7 @@ services:
             - sh
             - -c
             - >-
-                cd public && exec php -S 0.0.0.0:8000
+                cd public && exec php -d upload_max_filesize=5M -S 0.0.0.0:8000
                 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php
         ports:
             - '127.0.0.1:${APP_PORT:-8000}:8000'

@@ -12,18 +12,91 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 class TeacherProfilePilotController extends Controller
 {
+    // One of the six slots is reserved for the portrait. The cover comes from the gallery.
+    private const MAX_GALLERY_PHOTOS = 5;
+
+    // Lesson price currencies offered by the profile editor (Stripe presentment).
+    private const LESSON_CURRENCIES = [
+        'GBP', 'EUR', 'USD', 'AUD', 'CAD', 'NZD', 'AED', 'BRL', 'CHF', 'CZK', 'DKK', 'HKD',
+        'HUF', 'IDR', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'PHP', 'PLN', 'RON', 'SEK', 'SGD', 'THB', 'ZAR',
+    ];
+
+    private const CHOICES = [
+        'levels_taught' => [
+            "Beginner (up to Grade 5)",
+            "Intermediate (Grades 5-8)",
+            "Advanced (Grade 8 and above)",
+            "Professional Musicians/Teachers",
+        ],
+        'class_sizes' => [
+            "One-to-One (Individual)",
+            "Duo (Two students)",
+            "Trio (Three students)",
+            "Group (Four students+)",
+        ],
+        'exam_boards' => [
+            "I don't teach grades to my students",
+            "ABRSM (Associated Board of the Royal Schools of Music)",
+            "AMEB (Australian Music Examinations Board)",
+            "London Academy of Music & Dramatic Art (LAMDA)",
+            "London College of Music",
+            "MTAC (Music Teachers' Association of California)",
+            "Music Teachers’ Board (MTB Exams)",
+            "RCM (Royal College of Music)",
+            "RGT@LCM",
+            "Royal Conservatory of Music (Canada)",
+            "RSL Awards (Rockschool)",
+            "Suzuki Graduations",
+            "Trinity College London",
+            "Trinity Rock & Pop",
+        ],
+        'lesson_frequency' => [
+            "Daily",
+            "Weekly",
+            "Fortnightly",
+            "Monthly",
+            "Flexible Schedule",
+        ],
+        'payment_plans' => [
+            "Pay-As-You-Go",
+            "Block Bookings",
+            "Fortnightly",
+            "Monthly",
+            "Termly",
+            "Lesson Vouchers",
+        ],
+        'payment_methods' => [
+            "Cash",
+            "Check / Cheque",
+            "Online Bank Transfer",
+            "PayPal",
+            "Contactless",
+            "Google Pay",
+            "Apple Pay",
+            "Samsung Pay",
+            "Stripe",
+            "Venmo",
+            "Zelle",
+            "Square",
+        ],
+    ];
+
     public function __construct(private TeacherProfileMedia $media) {}
 
     public function edit(Request $request): JsonResponse
     {
         $profile = $this->profile($request);
         $draft = json_decode($profile->draft ?? '{}', true);
+        // Keep the editor's ISO display convention while storing Stripe API codes.
+        if (isset($draft['currency'])) {
+            $draft['currency'] = strtoupper($draft['currency']);
+        }
         $review = DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)->latest('id')
             ->first(['id', 'status', 'feedback']);
 
         return response()->json([
-            'draft' => collect($draft)->except(['photo'])->all(),
-            'review' => $review,
+            'draft' => collect($draft)->except(['photo', 'gallery_paths'])->all(),
+            'review' => $this->complete($draft) ? $review : null,
             'hasPhoto' => isset($draft['photo']),
         ])->header('Cache-Control', 'private, no-store');
     }
@@ -31,44 +104,121 @@ class TeacherProfilePilotController extends Controller
     public function save(Request $request): JsonResponse
     {
         $profile = $this->profile($request);
-        $request->mergeIfMissing(['formats' => [], 'prices' => []]);
-        $required = $request->boolean('submit') ? 'required' : 'nullable';
-        $geoRequired = $request->boolean('submit') && is_array($request->input('formats'))
-            && collect($request->input('formats'))->contains(fn ($format) => in_array($format, ['teacher_venue', 'student_home'], true));
-        $data = $request->validate([
-            'first_name' => [$required, 'string', 'max:100'],
-            'last_name' => [$required, 'string', 'max:100'],
-            'bio' => [$required, 'string', 'max:10000'],
-            'instruments' => [$required, 'string', 'max:500'],
-            'formats' => [$required, 'array', 'max:3'],
-            'formats.*' => ['string', Rule::in(['teacher_venue', 'student_home', 'online']), 'distinct'],
-            'location' => [$geoRequired ? 'required' : 'nullable', 'string', 'max:255'],
-            'latitude' => [$geoRequired ? 'required' : 'nullable', 'numeric', 'between:-90,90'],
-            'longitude' => [$geoRequired ? 'required' : 'nullable', 'numeric', 'between:-180,180'],
-            'visibility' => [$required, Rule::in(['show', 'fully_booked', 'hide'])],
-            'currency' => [$required, 'regex:/^[A-Z]{3}$/'],
-            'prices' => [$required, 'array', 'list', 'max:20'],
-            'prices.*' => ['required', 'array:minutes,amount_minor'],
-            'prices.*.minutes' => ['required', 'integer', 'between:1,1440', 'distinct'],
-            'prices.*.amount_minor' => ['required', 'integer', 'between:1,100000000'],
-            'photo_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
-            'pilot_acknowledgement' => [$request->boolean('submit') ? 'accepted' : 'nullable', 'boolean'],
-        ]);
-        unset($data['photo_file'], $data['pilot_acknowledgement']);
-
-        DB::transaction(function () use ($request, $profile, $data): void {
+        $status = DB::transaction(function () use ($request, $profile): string {
             $current = DB::table('imported_teacher_profiles')->lockForUpdate()->find($profile->id);
             abort_unless($current && (int) $current->user_id === $request->user()->id, 404);
             $previous = json_decode($current->draft ?? '{}', true);
+            $required = static fn (string $key) => filled($previous[$key] ?? null) ? 'required' : 'nullable';
+            $input = $request->input('instruments');
+            $instruments = is_string($input) ? array_unique(array_filter(array_map('trim', explode(',', $input)))) : [];
+            if (count($instruments) > 1) {
+                $instruments[] = 'Multiple Instruments';
+            }
+            $formats = $request->input('formats');
+            $inPerson = is_array($formats) && collect($formats)->contains(fn ($format) => in_array($format, ['teacher_venue', 'student_home'], true));
+            $geo = $inPerson ? 'required' : 'nullable';
+            $choiceRules = [];
+            foreach (self::CHOICES as $key => $items) {
+                $keepSelection = in_array($key, ['levels_taught', 'class_sizes', 'lesson_frequency', 'payment_plans', 'payment_methods'], true)
+                    && ! empty($previous[$key]);
+                $choiceRules[$key] = ['sometimes', $keepSelection ? 'required' : 'nullable', 'array', 'list', 'max:'.count($items)];
+                $choiceRules[$key.'.*'] = ['string', 'distinct', Rule::in($items)];
+            }
+            if (is_string($request->input('photos'))) {
+                $request->merge(['photos' => json_decode($request->input('photos'), true)]);
+            }
+            $tag = ['string', Rule::in(array_filter($instruments, fn ($name) => $name !== 'Multiple Instruments'))];
+            $data = $request->validate([
+                ...$choiceRules,
+                'cancellation_policy' => ['sometimes', 'nullable', 'string', 'max:10000'],
+                'bio' => [$required('bio'), 'string', 'min:2', 'max:10000'],
+                'youngest_age' => ['sometimes', 'nullable', 'integer', 'between:1,21'],
+                'instruments' => [$required('instruments'), 'string', 'max:2000', 'regex:/[^,\s]/u'],
+                'primary_instrument' => ['nullable', 'string', Rule::in($instruments)],
+                'terms_accepted' => ['accepted'],
+                'pilot_acknowledgement' => [isset($previous['pilot_acknowledgement']) ? 'sometimes' : 'required', 'accepted'],
+                'formats' => [$required('formats'), 'array', 'list', 'max:3'],
+                'formats.*' => ['string', Rule::in(['teacher_venue', 'student_home', 'online']), 'distinct'],
+                'location' => [$geo, 'string', 'max:255'],
+                'latitude' => [$geo, 'numeric', 'between:-90,90'],
+                'longitude' => [$geo, 'numeric', 'between:-180,180'],
+                'visibility' => ['sometimes', Rule::in(['show', 'fully_booked', 'hide'])],
+                'currency' => [$request->filled('prices') ? 'required' : $required('currency'), Rule::in(self::LESSON_CURRENCIES)],
+                'prices' => [$required('prices'), 'array', 'list', 'max:5'],
+                'prices.*' => ['required', 'array:minutes,amount_minor'],
+                'prices.*.minutes' => ['required', 'integer', 'distinct', Rule::in([15, 30, 45, 60, 90])],
+                'prices.*.amount_minor' => ['required', 'integer', 'between:1,100000000'],
+                'photos' => ['sometimes', 'array:portrait,gallery,cover,defaultPosition', 'required_array_keys:portrait,gallery,cover'],
+                'photos.portrait' => ['array', 'list'],
+                'photos.portrait.*' => $tag,
+                'photos.defaultPosition' => ['sometimes', 'integer', 'between:0,100'],
+                'photos.cover' => ['nullable', 'uuid'],
+                // Keep older galleries editable without allowing extra uploads above the limit.
+                'photos.gallery' => ['array', 'list', 'max:'.max(self::MAX_GALLERY_PHOTOS, count($previous['gallery_paths'] ?? []))],
+                'photos.gallery.*' => ['array:id,tags,space,position', 'required_array_keys:id,tags,space'],
+                'photos.gallery.*.id' => ['required', 'uuid', 'distinct'],
+                'photos.gallery.*.tags' => ['array', 'list'],
+                'photos.gallery.*.tags.*' => $tag,
+                'photos.gallery.*.space' => ['boolean'],
+                'photos.gallery.*.position' => ['sometimes', 'integer', 'between:0,100'],
+                'gallery_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+                'photo_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            ]);
+            $boards = $data['exam_boards'] ?? [];
+            if (count($boards) > 1 && in_array(self::CHOICES['exam_boards'][0], $boards, true)) {
+                throw ValidationException::withMessages(['exam_boards' => 'Choose exam boards or indicate that you do not teach grades.']);
+            }
+            foreach (['bio', 'cancellation_policy'] as $field) {
+                if (! isset($data[$field])) {
+                    continue;
+                }
+                $plain = preg_replace('~</?(?:p|br|div|strong|b|em|i|u|ol|ul|li|blockquote)>~', '', $data[$field]);
+                if (str_contains($plain, '<')) {
+                    throw ValidationException::withMessages([$field => 'Use basic text formatting only.']);
+                }
+            }
+            if (isset($data['bio']) && ! $this->hasBio($data['bio'])) {
+                throw ValidationException::withMessages(['bio' => 'Enter at least two characters.']);
+            }
+            unset($data['photo_file'], $data['gallery_file']);
+            if (isset($data['photos'])) {
+                $ids = array_column($data['photos']['gallery'], 'id');
+                $paths = array_intersect_key($previous['gallery_paths'] ?? [], array_flip($ids));
+                $new = array_values(array_diff($ids, array_keys($paths)));
+                if (count($new) !== (int) $request->hasFile('gallery_file')) {
+                    throw ValidationException::withMessages(['photos' => 'Refresh your profile and try adding the photo again.']);
+                }
+                if (isset($data['photos']['cover']) && ! in_array($data['photos']['cover'], $ids, true)) {
+                    throw ValidationException::withMessages(['photos' => 'Choose a cover from your photos.']);
+                }
+                if ($new && count($ids) > self::MAX_GALLERY_PHOTOS) {
+                    throw ValidationException::withMessages(['photos' => 'Choose up to five gallery photos, including your cover. Your profile photo has its own slot.']);
+                }
+                if ($new) {
+                    $paths[$new[0]] = $this->media->put($current->guid, $request->file('gallery_file'));
+                }
+                $data['gallery_paths'] = $paths;
+            } elseif ($request->hasFile('gallery_file')) {
+                throw ValidationException::withMessages(['photos' => 'Include the photo details.']);
+            }
+            if (isset($data['currency'])) {
+                $data['currency'] = strtolower($data['currency']);
+            }
+            $data['terms_accepted'] = true;
+            $data['pilot_acknowledgement'] = $previous['pilot_acknowledgement']
+                ?? ['version' => 'pilot-v1', 'accepted_at' => now()->toIso8601String()];
             $draft = array_replace($previous, $data);
-
-            if ($request->boolean('submit')) {
-                if (DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)->where('status', 'pending')->exists()) {
-                    throw ValidationException::withMessages(['submit' => 'A version is already in review. You can still save a draft.']);
-                }
-                if (! isset($draft['photo']) && ! $request->hasFile('photo_file')) {
-                    throw ValidationException::withMessages(['photo_file' => 'Upload a photo of yourself before submitting.']);
-                }
+            unset($draft['first_name'], $draft['last_name']);
+            if (! $inPerson && isset($data['formats'])) {
+                unset($draft['location'], $draft['latitude'], $draft['longitude']);
+            }
+            $draft['account_name'] = $request->user()->name;
+            if (! in_array($draft['primary_instrument'] ?? null, $instruments, true)) {
+                $draft['primary_instrument'] = null;
+            }
+            $draft['visibility'] ??= 'show';
+            if ($draft['visibility'] === 'fully_booked') {
+                $draft['visibility'] = 'hide';
             }
 
             if ($request->hasFile('photo_file')) {
@@ -78,25 +228,61 @@ class TeacherProfilePilotController extends Controller
             DB::table('imported_teacher_profiles')->where('id', $profile->id)
                 ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
 
-            if ($request->boolean('submit')) {
-                $draft['pilot_acknowledgement'] = ['version' => 'pilot-v1', 'accepted_at' => now()->toIso8601String()];
-                DB::table('teacher_profile_reviews')->insert([
-                    'profile_id' => $profile->id,
-                    'snapshot' => json_encode($draft, JSON_THROW_ON_ERROR),
-                    'status' => 'pending',
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+            // Keep snapshots immutable so a reviewer cannot approve a newer edit by mistake.
+            DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)->where('status', 'pending')
+                ->update(['status' => 'superseded', 'updated_at' => now()]);
+            if (! $this->complete($draft)) {
+                return 'incomplete';
             }
+
+            DB::table('teacher_profile_reviews')->insert([
+                'profile_id' => $profile->id,
+                'snapshot' => json_encode($draft, JSON_THROW_ON_ERROR),
+                'status' => 'pending',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            return 'pending';
         });
 
-        return response()->json(['status' => $request->boolean('submit') ? 'pending' : 'draft_saved'])
-            ->header('Cache-Control', 'private, no-store');
+        return response()->json(['status' => $status])->header('Cache-Control', 'private, no-store');
     }
 
-    public function photo(Request $request): HttpResponse
+    private function complete(array $snapshot): bool
     {
-        return $this->servePhoto(json_decode($this->profile($request)->draft ?? '{}', true));
+        foreach (['bio', 'photo', 'instruments', 'formats', 'currency', 'prices', 'terms_accepted'] as $key) {
+            if (empty($snapshot[$key])) {
+                return false;
+            }
+        }
+
+        if (! in_array(strtoupper($snapshot['currency']), self::LESSON_CURRENCIES, true)) {
+            return false;
+        }
+        if (array_diff($snapshot['formats'], ['online'])) {
+            if (blank($snapshot['location'] ?? null)) {
+                return false;
+            }
+            foreach (['latitude' => 90, 'longitude' => 180] as $key => $limit) {
+                if (! is_numeric($snapshot[$key] ?? null) || abs($snapshot[$key]) > $limit) {
+                    return false;
+                }
+            }
+        }
+
+        return $this->hasBio($snapshot['bio']);
+    }
+
+    private function hasBio(string $bio): bool
+    {
+        $text = html_entity_decode(strip_tags($bio), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+        return mb_strlen(preg_replace('/^\s+|\s+$/u', '', $text)) >= 2;
+    }
+
+    public function photo(Request $request, ?string $image = null): HttpResponse
+    {
+        return $this->servePhoto(json_decode($this->profile($request)->draft ?? '{}', true), $image);
     }
 
     public function queue(): JsonResponse
@@ -111,19 +297,21 @@ class TeacherProfilePilotController extends Controller
                 return [
                     'id' => $review->id,
                     'slug' => $review->slug,
-                    'snapshot' => collect($snapshot)->except(['photo'])->all(),
+                    'complete' => $this->complete($snapshot),
+                    'hasPhoto' => isset($snapshot['photo']),
+                    'snapshot' => collect($snapshot)->except(['photo', 'gallery_paths'])->all(),
                 ];
-            });
+            })->where('complete', true)->values();
 
         return response()->json(['reviews' => $reviews])->header('Cache-Control', 'private, no-store');
     }
 
-    public function reviewPhoto(int $review): HttpResponse
+    public function reviewPhoto(int $review, ?string $image = null): HttpResponse
     {
         $submission = DB::table('teacher_profile_reviews')->find($review);
         abort_unless($submission, 404);
 
-        return $this->servePhoto(json_decode($submission->snapshot, true));
+        return $this->servePhoto(json_decode($submission->snapshot, true), $image);
     }
 
     public function decide(Request $request, int $review): JsonResponse
@@ -133,6 +321,14 @@ class TeacherProfilePilotController extends Controller
             'checked' => ['required_if:decision,approved', 'accepted_if:decision,approved'],
             'feedback' => ['required_if:decision,changes_requested', 'nullable', 'string', 'max:2000'],
         ]);
+
+        if ($data['decision'] === 'approved') {
+            $submission = DB::table('teacher_profile_reviews')->where('status', 'pending')->find($review);
+            abort_unless($submission, 409, 'This submission is no longer pending.');
+            if (! $this->complete(json_decode($submission->snapshot, true))) {
+                throw ValidationException::withMessages(['decision' => 'The teacher must complete all profile essentials first.']);
+            }
+        }
 
         $updated = DB::table('teacher_profile_reviews')->where('id', $review)->where('status', 'pending')
             ->update([
@@ -155,10 +351,11 @@ class TeacherProfilePilotController extends Controller
         return $profile;
     }
 
-    private function servePhoto(array $snapshot): HttpResponse
+    private function servePhoto(array $snapshot, ?string $image): HttpResponse
     {
-        abort_unless(isset($snapshot['photo']), 404);
+        $path = $image === null ? ($snapshot['photo'] ?? null) : ($snapshot['gallery_paths'][$image] ?? null);
+        abort_unless($path, 404);
 
-        return $this->media->response($snapshot['photo']);
+        return $this->media->response($path);
     }
 }
