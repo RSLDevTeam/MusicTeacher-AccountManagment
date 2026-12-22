@@ -15,7 +15,7 @@ class TeacherProfilePilotTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_gallery_files_are_private_and_tags_and_cover_survive_edits(): void
+    public function test_gallery_files_are_private_and_tags_and_space_survive_edits(): void
     {
         $this->withConfirmedCognitoSetup();
         $this->mock(TeacherProfileMedia::class)
@@ -39,7 +39,7 @@ class TeacherProfilePilotTest extends TestCase
         ));
         $this->actingAsCognito($teacher);
         $id = (string) Str::uuid();
-        $photos = ['portrait' => [], 'cover' => $id, 'gallery' => [['id' => $id, 'space' => true, 'tags' => ['Guitar'], 'position' => 23]]];
+        $photos = ['portrait' => [], 'gallery' => [['id' => $id, 'space' => true, 'tags' => ['Guitar']]]];
         $base = [
             'terms_accepted' => true, 'pilot_acknowledgement' => true, 'instruments' => 'Guitar',
             'bio' => 'Guitar lessons', 'formats' => ['online'], 'currency' => 'GBP',
@@ -47,16 +47,16 @@ class TeacherProfilePilotTest extends TestCase
         ];
         $this->post(route('teacher-profile.save'), $base + ['photos' => json_encode($photos), 'gallery_file' => $photo], ['Accept' => 'application/json'])->assertOk();
         $this->getJson(route('teacher-profile.edit'))->assertJsonMissingPath('draft.gallery_paths')
-            ->assertJsonPath('draft.photos.gallery.0.position', 23)
-            ->assertJsonPath('draft.photos.cover', $id)->assertJsonPath('draft.photos.gallery.0.tags.0', 'Guitar');
+            ->assertJsonPath('draft.photos.gallery.0.space', true)
+            ->assertJsonPath('draft.photos.gallery.0.id', $id)->assertJsonPath('draft.photos.gallery.0.tags.0', 'Guitar');
         $this->get(route('teacher-profile.photo', [$id]))->assertOk();
         $this->get(route('teacher-profile.photo', [(string) Str::uuid()]))->assertNotFound();
         $review = DB::table('teacher_profile_reviews')->value('id');
         $this->getJson(route('teacher-profile.review-photo', [$review, $id]))->assertForbidden();
         $invalid = $photos;
-        $invalid['gallery'][0]['position'] = 101;
+        $invalid['cover'] = $id;
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $invalid])
-            ->assertJsonValidationErrors('photos.gallery.0.position');
+            ->assertJsonValidationErrors('photos');
         $invalid = $photos;
         for ($i = 0; $i < 5; $i++) {
             $invalid['gallery'][] = ['id' => (string) Str::uuid(), 'tags' => [], 'space' => false];
@@ -66,8 +66,6 @@ class TeacherProfilePilotTest extends TestCase
         $photos['gallery'][0]['tags'] = ['Drums'];
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $photos])->assertUnprocessable();
         $photos['gallery'] = [];
-        $this->postJson(route('teacher-profile.save'), $base + ['photos' => $photos])->assertUnprocessable();
-        $photos['cover'] = null;
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $photos])->assertOk();
         $this->get(route('teacher-profile.photo', [$id]))->assertNotFound();
 
