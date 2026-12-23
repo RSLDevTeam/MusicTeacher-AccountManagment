@@ -23,6 +23,19 @@ class ForumTest extends TestCase
         ]);
     }
 
+    public function test_sitemap_returns_only_approved_public_discussion_slugs(): void
+    {
+        $root = $this->topic();
+        foreach (['pending', 'preview', 'deleted', 'rejected', 'staged'] as $status) {
+            $this->topic($status);
+        }
+        foreach ([['topic_id' => $root], ['private' => true], ['members_only' => true]] as $changes) {
+            DB::table('forum_posts')->where('id', $this->topic())->update($changes);
+        }
+        DB::table('forum_posts')->where('id', $root)->update(['pending_edit' => '{"title":"Unapproved title"}']);
+        $this->getJson('/api/v1/public-forum/sitemap')->assertOk()->assertExactJson([$root.'-practising-scales']);
+    }
+
     public function test_discussion_preview_distinguishes_punctuation_from_truncation(): void
     {
         $topic = DB::table('forum_posts')->where('id', $this->topic());
@@ -78,6 +91,45 @@ class ForumTest extends TestCase
         $this->actingAsCognito($teacher)->getJson('/api/v1/forum?dashboard=1&view=feed')
             ->assertOk()->assertJsonPath('featured.0.id', $fresh)->assertJsonPath('featured.1.id', $archive)
             ->assertJsonPath('featured.2.replies', 0);
+    }
+
+    public function test_mentions_respect_participation_moderation_and_renames(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        $author = User::factory()->create();
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
+        $teachers = User::factory()->count(3)->create();
+        $profiles = DB::table('imported_teacher_profiles');
+        foreach ($teachers as $i => $teacher) {
+            $profiles->insert([
+                'wordpress_user_id' => 50 + $i, 'user_id' => $teacher->id, 'linked_at' => now(),
+                'guid' => fake()->uuid(), 'email' => $teacher->email, 'slug' => 'teacher-'.$i,
+                'draft' => json_encode(['visibility' => 'show']),
+            ]);
+        }
+        $root = $this->topic('published', $teachers[0]->id);
+        $url = '/api/v1/forum';
+        $reply = ['action' => 'reply', 'post' => $root];
+        $this->actingAsCognito($author)->getJson($url.'/mentions?topic='.$root)->assertOk()
+            ->assertJsonCount(1)->assertJsonPath('0.handle', 'teacher-0')->assertDontSee($teachers[0]->email);
+        $this->postJson($url, $reply + ['body' => 'Hi @teacher-1'])->assertUnprocessable();
+        $id = $this->postJson($url, $reply + ['body' => 'Thanks @Teacher-0!'])->assertCreated()->json('id');
+        $public = '/api/v1/public-forum?topic='.$root;
+        $this->getJson($public)->assertJsonCount(1, 'posts');
+        $this->actingAsCognito($admin)->postJson($url, ['action' => 'approve', 'post' => $id])->assertOk();
+        $this->getJson($url.'/mentions?q=teacher')->assertJsonCount(3);
+        $this->postJson($url, $reply + ['body' => '@teacher-0 @teacher-1 @teacher-2'])->assertUnprocessable();
+        $this->postJson($url, $reply + ['body' => '@teacher-1 and @teacher-2'])->assertCreated();
+        (clone $profiles)->where('slug', 'teacher-0')->update(['slug' => 'renamed']);
+        (clone $profiles)->where('slug', 'teacher-1')->update(['slug' => 'teacher-0']);
+        $this->getJson($public)->assertJsonPath('posts.1.mentions.0.handle', 'renamed');
+        $this->actingAsCognito($author)->postJson($url, [
+            'action' => 'edit', 'post' => $id, 'body' => 'Thank you @teacher-0.',
+        ])->assertOk();
+        $this->getJson($url.'?topic='.$root)->assertJsonPath('posts.1.mentions.0.handle', 'renamed');
+        (clone $profiles)->where('slug', 'renamed')->update(['draft' => json_encode(['visibility' => 'hide'])]);
+        $this->getJson($public)->assertJsonCount(0, 'posts.1.mentions');
     }
 
     public function test_only_visible_linked_teachers_have_directory_cards(): void

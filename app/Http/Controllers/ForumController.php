@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\ForumDiscovery;
 use App\Services\ForumImpact;
+use App\Services\ForumMentions;
 use App\Services\ForumTags;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
@@ -47,6 +48,16 @@ class ForumController extends Controller
                 $query->orWhere(fn ($own) => $own->where('status', 'pending')->where('user_id', $author));
             }
         });
+    }
+
+    public function sitemap(): JsonResponse
+    {
+        $slugs = $this->posts()->where('board_id', DB::table('forum_boards')->where('slug', 'music-teacher')->value('id'))
+            ->where('status', 'published')->where('members_only', false)->whereNull('topic_id')
+            ->select('id', 'title')->lazyById(1000)
+            ->map(fn ($topic) => ForumDiscovery::link($topic)['slug']);
+
+        return response()->json($slugs->values()->all());
     }
 
     public function index(Request $request): JsonResponse
@@ -163,8 +174,9 @@ class ForumController extends Controller
         $scores = array_map([ForumImpact::class, 'xp'], ForumImpact::forUsers($rows->pluck('user_id')->merge($reactors->pluck('user_id'))->filter()->unique()->all()));
         $labels = DB::table('forum_tags')->whereIn('post_id', $rows->pluck('id'))->orderBy('id')->get()->groupBy('post_id');
         $groups = $reactors->groupBy('post_id');
-        $data = $rows->map(function ($post) use ($directory, $profiles, $legacyProfiles, $archiveScores, $groups, $dashboard, $labels, $scores, $useful, $matches, $mine, $uid, $thread, $view, $request) {
-            $slugTitle = $post->title;
+        $mentioned = ForumMentions::directory($rows);
+        $data = $rows->map(function ($post) use ($mentioned, $directory, $profiles, $legacyProfiles, $archiveScores, $groups, $dashboard, $labels, $scores, $useful, $matches, $mine, $uid, $thread, $view, $request) {
+            $slug = ForumDiscovery::link($post)['slug'];
             $revision = $post->pending_edit && ($view === 'review' || ($uid && $post->user_id === $uid));
             if ($revision) {
                 $post = (object) array_replace((array) $post, json_decode($post->pending_edit, true));
@@ -191,11 +203,12 @@ class ForumController extends Controller
 
             return [
                 'pending' => $post->status === 'pending' || $revision, 'revision' => $revision, 'membersOnly' => (bool) $post->members_only,
+                'mentions' => $hit ? [] : ForumMentions::present($post->mentions ?? null, $mentioned),
                 'directorySlug' => $directory[$post->user_id] ?? null,
                 'profile' => $post->user_id ? ($profiles[$post->user_id] ?? null) : ($legacyProfiles[$post->wp_author] ?? null), 'reaction' => $reaction, 'people' => (object) $people, 'private' => (bool) $post->private,
                 'formatted' => ($dashboard || $thread || $view === 'review') ? $post->formatted : null,
                 'images' => array_column(json_decode($post->images ?? '[]', true), 'alt'),
-                'id' => $post->id, 'title' => $post->title, 'slug' => $post->id.'-'.(Str::slug(Str::limit($slugTitle ?? '', 90, '')) ?: 'discussion'),
+                'id' => $post->id, 'title' => $post->title, 'slug' => $slug,
                 'tags' => $labels->get($post->id)?->pluck('tag') ?? [$post->category], 'xp' => $post->user_id ? ($scores[$post->user_id] ?? 0) : ($archiveScores[$post->wp_author] ?? null), 'category' => $post->category, 'author' => $post->author, 'body' => $text, 'date' => $post->created_at,
                 'active' => $post->active ?? $post->created_at, 'closed' => (bool) $post->closed,
                 'replies' => (int) ($post->replies ?? 0), 'likes' => (int) ($post->likes ?? 0),
@@ -207,6 +220,21 @@ class ForumController extends Controller
 
         return response()->json($base + ['posts' => $data, 'found' => $results->total(), 'pages' => $results->lastPage(), 'page' => $results->currentPage()])
             ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function mentions(Request $request): JsonResponse
+    {
+        $viewer = $request->user();
+        $data = $request->validate(['topic' => 'nullable|integer|min:1', 'q' => 'nullable|string|max:60|regex:/^[a-z0-9_.-]+$/i']);
+        $topic = $data['topic'] ?? null;
+        if ($topic) {
+            abort_unless($this->posts($this->teacher($viewer), $viewer->id, true)->whereNull('topic_id')->find($topic), 404);
+        }
+        $prefix = str_replace('_', '!_', $data['q'] ?? '');
+
+        return response()->json(ForumMentions::eligible($viewer, $topic)
+            ->whereRaw("p.slug like ? escape '!'", [$prefix.'%'])->orderBy('p.slug')->limit(6)
+            ->get(['p.slug as handle', 'u.name']));
     }
 
     public function store(Request $request): JsonResponse
@@ -345,8 +373,9 @@ class ForumController extends Controller
             }
             $data['body'] = $text;
         }
+        $data['mentions'] = ForumMentions::bind($data['body'], $viewer, $root?->id, $action === 'edit' ? $post : null);
         if ($action === 'edit') {
-            $changes = ['body' => $data['body'], 'formatted' => $data['formatted'] ?? null];
+            $changes = ['mentions' => $data['mentions'], 'body' => $data['body'], 'formatted' => $data['formatted'] ?? null];
             if (! $post->topic_id) {
                 $changes['title'] = $data['title'];
             }
@@ -378,6 +407,7 @@ class ForumController extends Controller
                     'members_only' => $root ? $root->members_only : ($data['audience'] ?? '') === 'dashboard',
                     'formatted' => $data['formatted'] ?? null, 'images' => json_encode($images, JSON_THROW_ON_ERROR),
                     'board_id' => $board->id, 'topic_id' => $root?->id, 'parent_id' => $post?->topic_id ? $post->id : null,
+                    'mentions' => $data['mentions'],
                     'title' => $root ? null : $data['title'], 'body' => $data['body'], 'category' => $root?->category ?? $data['category'],
                     'author' => $viewer->name, 'user_id' => $viewer->id, 'status' => $status, 'created_at' => now(),
                 ]);
@@ -421,7 +451,7 @@ class ForumController extends Controller
             $targets->update([
                 'status' => DB::raw("case when status in ('published', 'deleted') then 'deleted' else 'removed' end"),
                 'author' => '', 'title' => null, 'category' => '', 'body' => '', 'formatted' => null,
-                'images' => null, 'pending_edit' => null,
+                'images' => null, 'pending_edit' => null, 'mentions' => null,
             ]);
 
             return $paths->all();

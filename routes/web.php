@@ -98,9 +98,11 @@ require __DIR__.'/settings.php';
 Route::prefix('api/v1')->controller(\App\Http\Controllers\ForumController::class)->group(function () {
     Route::get('public-forum/image/{id}/{index}', 'image')->whereNumber(['id','index']);
     Route::get('public-forum', 'index');
+    Route::get('public-forum/sitemap', 'sitemap');
     Route::middleware(['auth', 'cognito', 'verified'])->group(function () {
         Route::get('insights/forum', \App\Http\Controllers\ForumInsightsController::class)->middleware('can:view-dashboard');
         Route::get('forum/image/{id}/{index}', 'image')->whereNumber(['id','index'])->name('forum.image');
+        Route::get('forum/mentions', 'mentions')->middleware('throttle:60,1');
         Route::get('forum', 'index')->name('forum.member');
         Route::post('forum', 'store')->middleware('throttle:20,1');
     });
