@@ -117,3 +117,10 @@ Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/support')
             Route::post('admin', 'store')->middleware('throttle:30,1')->name('support.admin.store');
         });
     });
+
+Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/feedback')
+    ->controller(\App\Http\Controllers\FeedbackController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'store')->middleware('throttle:15,1');
+        Route::post('status', 'status')->middleware(['can:view-dashboard', 'throttle:30,1']);
+    });
