@@ -107,3 +107,13 @@ Route::prefix('api/v1')->controller(\App\Http\Controllers\ForumController::class
         Route::post('forum', 'store')->middleware('throttle:20,1');
     });
 });
+
+Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/support')
+    ->controller(\App\Http\Controllers\SupportController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'store')->middleware('throttle:12,1');
+        Route::middleware('can:view-dashboard')->group(function () {
+            Route::get('admin', 'index')->name('support.admin.index');
+            Route::post('admin', 'store')->middleware('throttle:30,1')->name('support.admin.store');
+        });
+    });
