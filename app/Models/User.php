@@ -34,6 +34,18 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
     use \Spatie\Permission\Traits\HasRoles;
 
     /** @use HasFactory<UserFactory> */
+    public const ADMIN_ROLES = ['admin', 'administrator', 'super_admin'];
+
+    public static function teamTitle(int $id): string
+    {
+        return $id === (int) config('app.founder_id') ? 'Founder & CEO' : 'MusicTeacher.com team';
+    }
+
+    public static function administratorIds()
+    {
+        return self::whereHas('roles', fn ($roles) => $roles->whereIn('name', self::ADMIN_ROLES))->select('users.id');
+    }
+
     use HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;
 
     /**

@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Settings;
 
 use App\Concerns\ProfileValidationRules;
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\ViewTeacher;
+use App\Models\User;
 use Aws\CognitoIdentityProvider\CognitoIdentityProviderClient;
 use Aws\Exception\AwsException;
 use Illuminate\Http\JsonResponse;
@@ -33,10 +35,21 @@ class TeacherAccountController extends Controller
     public function update(Request $request, string $action, Settings $settings, CognitoIdentityProviderClient $client): JsonResponse
     {
         $user = $request->user();
+        abort_if($action === 'delete' && $user->can('view-dashboard'), 403);
         $proof = $request->session()->get('cognito.authenticated');
         $subject = $proof['subject'] ?? '';
-        abort_unless($subject && ($proof['issuer'] ?? '') === $settings->issuer()
-            && DB::table('cognito_identities')->where(['user_id' => $user->id, 'subject' => $subject, 'issuer' => $proof['issuer']])->exists(), 403);
+        $delegated = $request->attributes->has('teacherView');
+        if ($delegated) {
+            $actor = $request->user(config('cognito.guard'));
+            abort_unless($actor->can('view-dashboard') && $actor->id !== $user->id
+                && in_array($action, ['name', 'delete'], true), 403);
+            if ($action === 'delete') {
+                abort_unless($request->input('teacher_id') === $user->id, 409, 'Check the teacher account and try again.');
+            }
+        } else {
+            abort_unless($subject && ($proof['issuer'] ?? '') === $settings->issuer()
+                && DB::table('cognito_identities')->where(['user_id' => $user->id, 'subject' => $subject, 'issuer' => $proof['issuer']])->exists(), 403);
+        }
 
         $rules = match ($action) {
             'name' => [
@@ -71,9 +84,13 @@ class TeacherAccountController extends Controller
         }
 
         if ($action === 'delete') {
-            Auth::logout();
+            if (! $delegated) {
+                Auth::logout();
+            }
             DB::transaction(function () use ($user, $data) {
-                $user->delete();
+                $target = User::lockForUpdate()->findOrFail($user->id);
+                abort_if($target->can('view-dashboard'), 403);
+                $target->delete();
                 // Keep only aggregate counts, with no account identifiers or free text.
                 sort($data['reasons']);
                 foreach ($data['reasons'] as $reason) {
@@ -82,6 +99,11 @@ class TeacherAccountController extends Controller
                     $counts->where('reason', $reason)->increment('total');
                 }
             });
+            if ($delegated) {
+                ViewTeacher::stop($request);
+
+                return response()->json(['deleted' => true, 'returnToAdmin' => true]);
+            }
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 

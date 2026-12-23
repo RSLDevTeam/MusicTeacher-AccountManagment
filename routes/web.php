@@ -1,7 +1,10 @@
 <?php
 
+use App\Http\Controllers\AdminProfileController;
+use App\Http\Controllers\ModerationHistoryController;
 use App\Http\Controllers\Settings\TeacherAccountController;
 use App\Http\Controllers\TeacherProfilePilotController;
+use App\Http\Middleware\ViewTeacher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -49,18 +52,24 @@ Route::post('auth/musicteacher/logout', function (Request $request, Authenticati
 Route::get('api/v1/home', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
 
-    $profile = DB::table('imported_teacher_profiles')
+    $admin = $request->user()->can('view-dashboard');
+    $profile = $admin ? null : DB::table('imported_teacher_profiles')
         ->where('user_id', $request->user()->id)
         ->first(['guid', 'wordpress_user_id', 'slug']);
 
     return response()->json([
         'name' => $request->user()->name,
-        'canViewAdministration' => $request->user()->can('view-dashboard'),
+        'canViewAdministration' => $admin,
+        ...($admin ? ['work' => \App\Services\AdminWork::waiting(), 'adminProfile' => AdminProfileController::summary($request->user()->id)] : []),
         'csrfToken' => $request->session()->token(),
+        ...($request->attributes->has('teacherView') ? [
+            'teacherView' => $request->attributes->get('teacherView'),
+            'teacherId' => $request->user()->id,
+        ] : []),
         'teacherProfile' => $profile,
-        'forumImpact' => \App\Services\ForumImpact::forUser($request->user()->id),
+        'forumImpact' => $admin ? null : \App\Services\ForumImpact::forUser($request->user()->id),
     ])->header('Cache-Control', 'private, no-store');
-})->middleware(['auth', 'cognito', 'verified'])->name('musicteacher.home');
+})->middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->name('musicteacher.home');
 
 Route::middleware(['auth', 'cognito'])->group(function () {
     Route::get('email/verify', EmailVerificationPromptController::class)->name('verification.notice');
@@ -70,17 +79,42 @@ Route::middleware(['auth', 'cognito'])->group(function () {
         ->middleware('throttle:6,1')->name('verification.send');
 });
 
-Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/account')->group(function () {
+Route::post('api/v1/admin-users/view-as', function (Request $request): Response {
+    $data = $request->validate(['teacher' => 'present|nullable|integer|min:1']);
+    if ($data['teacher'] === null) {
+        ViewTeacher::stop($request);
+    } else {
+        ViewTeacher::start($request, (int) $data['teacher']);
+    }
+
+    return response()->json(['ok' => true])->header('Cache-Control', 'private, no-store');
+})->middleware(['auth', 'cognito', 'verified', 'can:view-dashboard', 'throttle:60,1'])->block(10, 5);
+
+Route::post('api/v1/admin-users/roles', [\App\Http\Controllers\AdminUsersController::class, 'saveRoles'])
+    ->middleware(['auth', 'cognito', 'verified', ViewTeacher::class, 'can:view-dashboard', 'throttle:30,1'])->block(10, 5);
+
+Route::get('api/v1/admin-users', \App\Http\Controllers\AdminUsersController::class)
+    ->middleware(['auth', 'cognito', 'verified', ViewTeacher::class, 'can:view-dashboard', 'throttle:60,1']);
+
+Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class, 'can:view-dashboard'])->prefix('api/v1/admin-profile')->group(function () {
+    Route::post('/', [AdminProfileController::class, 'save'])->middleware('throttle:12,1')->block(30, 5);
+    Route::get('{field}', [AdminProfileController::class, 'image'])->whereIn('field', ['photo', 'cover']);
+});
+
+Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('api/v1/account')->group(function () {
     Route::get('/', [TeacherAccountController::class, 'show']);
     Route::post('{action}', [TeacherAccountController::class, 'update'])
         ->whereIn('action', ['name', 'email', 'verify-email', 'password', 'delete'])
-        ->middleware('throttle:6,1')->block(30, 5);
+        ->middleware('throttle:6,1,account-changes:')->block(30, 5);
 });
 
-Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1')->controller(TeacherProfilePilotController::class)->group(function () {
+Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('api/v1')->controller(TeacherProfilePilotController::class)->group(function () {
     Route::get('teacher-profile', 'edit')->name('teacher-profile.edit');
     Route::post('teacher-profile', 'save')->name('teacher-profile.save');
     Route::get('teacher-profile/photo/{image?}', 'photo')->whereUuid('image')->name('teacher-profile.photo');
+
+    Route::get('moderation-history/{queue}', [ModerationHistoryController::class, 'index'])
+        ->whereIn('queue', ['profiles', 'comments'])->middleware('can:view-dashboard');
 
     Route::middleware('can:view-dashboard')->prefix('teacher-profile-reviews')->group(function () {
         Route::get('/', 'queue')->name('teacher-profile.reviews');
@@ -99,7 +133,7 @@ Route::prefix('api/v1')->controller(\App\Http\Controllers\ForumController::class
     Route::get('public-forum/image/{id}/{index}', 'image')->whereNumber(['id','index']);
     Route::get('public-forum', 'index');
     Route::get('public-forum/sitemap', 'sitemap');
-    Route::middleware(['auth', 'cognito', 'verified'])->group(function () {
+    Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->group(function () {
         Route::get('insights/forum', \App\Http\Controllers\ForumInsightsController::class)->middleware('can:view-dashboard');
         Route::get('forum/image/{id}/{index}', 'image')->whereNumber(['id','index'])->name('forum.image');
         Route::get('forum/mentions', 'mentions')->middleware('throttle:60,1');
@@ -108,7 +142,7 @@ Route::prefix('api/v1')->controller(\App\Http\Controllers\ForumController::class
     });
 });
 
-Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/support')
+Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('api/v1/support')
     ->controller(\App\Http\Controllers\SupportController::class)->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'store')->middleware('throttle:12,1');
@@ -118,7 +152,7 @@ Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/support')
         });
     });
 
-Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/feedback')
+Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('api/v1/feedback')
     ->controller(\App\Http\Controllers\FeedbackController::class)->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'store')->middleware('throttle:15,1');

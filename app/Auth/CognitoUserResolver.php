@@ -80,9 +80,14 @@ class CognitoUserResolver implements UserResolver
             }
 
             $this->roles->apply($user, $identity);
+            $claim = config('cognito.roles.claim');
+            if (is_string($claim)) {
+                DB::table('cognito_identities')->where('issuer', $identity->issuer)->where('subject', $identity->subject)
+                    ->update(['last_roles' => json_encode($this->roles->values($identity->claim($claim)), JSON_THROW_ON_ERROR)]);
+            }
 
             $profiles = DB::table('imported_teacher_profiles');
-            if (! $profiles->clone()->where('user_id', $user->id)->exists()) {
+            if (! $user->can('view-dashboard') && ! $profiles->clone()->where('user_id', $user->id)->exists()) {
                 $profiles->where('email', $email)->whereNull('linked_at')->whereNull('user_id')->update([
                     'user_id' => $user->id,
                     'linked_at' => now(),

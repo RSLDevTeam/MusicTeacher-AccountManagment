@@ -59,9 +59,16 @@ class SupportTest extends TestCase
         $this->actingAsCognito($owner)->getJson($url.$thread)->assertJsonPath('ticket.status', 'answered')
             ->assertJsonMissingPath('ticket.email')->assertJsonPath('messages.0.staff', 0)
             ->assertJsonPath('messages.1.staff', 1)->assertJsonPath('messages.1.body', 'Support response');
+        $this->travel(30)->minutes();
         $this->postJson($url, $resolve)->assertOk();
         $this->getJson($url)->assertJsonPath('tickets.0.status', 'resolved');
         $this->postJson($url, array_replace($reply, ['body' => 'A follow-up']))->assertOk();
         $this->getJson($url.$thread)->assertJsonPath('ticket.status', 'open')->assertJsonCount(3, 'messages');
+        $this->travel(10)->minutes();
+        $this->actingAsCognito($admin)->postJson($url.'/admin', $resolve)->assertOk();
+        $this->getJson('/api/v1/insights/forum?period=7')->assertJsonPath('turnaround.support.count', 1)
+            ->assertJsonPath('turnaround.support.average', 1800);
+        $this->travel(8)->days();
+        $this->getJson('/api/v1/insights/forum?period=7')->assertJsonMissingPath('turnaround.support');
     }
 }

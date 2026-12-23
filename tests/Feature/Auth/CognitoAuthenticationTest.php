@@ -228,6 +228,7 @@ class CognitoAuthenticationTest extends TestCase
             ->assertRedirect('http://localhost:3000')
             ->assertHeader('Referrer-Policy', 'no-referrer');
 
+        $this->assertDatabaseHas('cognito_identities', ['user_id' => $user->id, 'last_roles' => '["instructor"]']);
         $this->assertAuthenticatedAs($user);
         $this->assertDatabaseHas('model_has_roles', [
             'role_id' => $role->id,
@@ -246,6 +247,40 @@ class CognitoAuthenticationTest extends TestCase
 
         $this->completeLogin()->assertRedirectToRoute('dashboard');
         $this->assertAuthenticatedAs($user);
+    }
+
+    public function test_sign_in_opens_profile_check_only_for_the_latest_requested_changes(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $user = User::factory()->create();
+        $this->link($user);
+        $profile = DB::table('imported_teacher_profiles')->insertGetId([
+            'wordpress_user_id' => 991, 'guid' => (string) Str::uuid(), 'email' => $user->email,
+            'slug' => 'teacher-guide', 'user_id' => $user->id,
+        ]);
+        $row = ['profile_id' => $profile, 'snapshot' => '{}'];
+        DB::table('teacher_profile_reviews')->insert($row + ['status' => 'changes_requested']);
+        $this->get(route('musicteacher.login', ['forum' => '42']));
+        $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/profile-check?forum=42');
+        $this->getJson(route('musicteacher.home'))->assertOk();
+    }
+
+    public function test_resubmitted_profile_skips_the_guide(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $user = User::factory()->create();
+        $this->link($user);
+        $profile = DB::table('imported_teacher_profiles')->insertGetId([
+            'wordpress_user_id' => 991, 'guid' => (string) Str::uuid(), 'email' => $user->email,
+            'slug' => 'teacher-guide', 'user_id' => $user->id,
+        ]);
+        $row = ['profile_id' => $profile, 'snapshot' => '{}'];
+        DB::table('teacher_profile_reviews')->insert($row + ['status' => 'changes_requested']);
+        DB::table('teacher_profile_reviews')->insert($row + ['status' => 'pending']);
+        $this->get(route('musicteacher.login'));
+        $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
     }
 
     public function test_forum_login_returns_to_the_requested_discussion(): void
@@ -267,12 +302,15 @@ class CognitoAuthenticationTest extends TestCase
 
         $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
         $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
+        config(['app.founder_id' => null]);
         $this->getJson(route('musicteacher.home'))->assertExactJson([
             'name' => $user->fresh()->name,
             'canViewAdministration' => true,
             'csrfToken' => session()->token(),
             'teacherProfile' => null,
-            'forumImpact' => ['reaction' => 0, 'comment' => 0, 'first'=>0,'useful'=>0,'tried'=>0],
+            'forumImpact' => null,
+            'work' => ['profiles' => false, 'comments' => false, 'support' => false],
+            'adminProfile' => ['handle' => null, 'hasPhoto' => false, 'hasCover' => false, 'title' => 'MusicTeacher.com team'],
         ]);
     }
 

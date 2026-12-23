@@ -11,13 +11,13 @@ final class ForumDiscovery
     public static function featured(Builder $topics, Builder $replies, int $viewer): array
     {
         $today = now('UTC')->startOfDay();
-        $activity = (clone $replies)->where('status', '!=', 'pending')
+        $activity = (clone $replies)->whereNotIn('status', ['pending', 'rejected'])
             ->selectRaw('topic_id, count(*) as replies, max(created_at) as latest')
             ->selectRaw('sum(case when created_at >= ? then 12 when created_at >= ? then 6 else 0 end) as recent',
                 [$today->copy()->subDays(7), $today->copy()->subDays(30)])
             ->groupBy('topic_id');
         $likes = DB::table('forum_actions')->where('kind', 'like')->groupBy('post_id')->selectRaw('post_id, count(*) as likes');
-        $pool = (clone $topics)->where('status', '!=', 'pending')->where('closed', false)
+        $pool = (clone $topics)->whereNotIn('status', ['pending', 'rejected'])->where('closed', false)
             ->where(fn ($q) => $q->whereNull('user_id')->orWhere('user_id', '!=', $viewer))
             ->leftJoinSub($activity, 'activity', 'activity.topic_id', '=', 'forum_posts.id')
             ->leftJoinSub($likes, 'reactions', 'reactions.post_id', '=', 'forum_posts.id')

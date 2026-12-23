@@ -6,6 +6,7 @@ use App\Models\User;
 use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -36,8 +37,17 @@ class HandleCognitoAuthentication
         if ($request->routeIs($prefix.'callback') && $response instanceof RedirectResponse) {
             $user = $request->user($request->session()->get('cognito.authenticated.guard'));
 
-            if ($user instanceof User && $response->getTargetUrl() === '/rsl-awards/' && ($destination = config('cognito.frontend_home'))) {
-                $forum = $request->session()->pull('musicteacher.forum');
+            $workspace = $response->getTargetUrl() === '/rsl-awards/';
+            $destination = config('cognito.frontend_home');
+            $forum = $workspace ? $request->session()->pull('musicteacher.forum') : null;
+
+            // Only intercept sign-in. Leaving the guide must never bounce the teacher back.
+            if ($destination && $user instanceof User && ! Gate::forUser($user)->allows('view-dashboard')
+                && DB::table('teacher_profile_reviews as r')
+                    ->join('imported_teacher_profiles as p', 'p.id', '=', 'r.profile_id')
+                    ->where('p.user_id', $user->id)->latest('r.id')->value('r.status') === 'changes_requested') {
+                $response->setTargetUrl(rtrim($destination, '/').'/profile-check'.($forum ? '?forum='.rawurlencode($forum) : ''));
+            } elseif ($user instanceof User && $workspace && $destination) {
                 if ($forum) {
                     $destination = Str::beforeLast(rtrim($destination, '/'), '/rsl-awards').'/forums'.match ($forum) {
                         'compose' => '?compose=1',

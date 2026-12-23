@@ -194,8 +194,17 @@ class ForumTest extends TestCase
         $reply = $this->actingAsCognito($teacher)->postJson('/api/v1/forum', ['action' => 'reply', 'post' => $root, 'body' => 'Try a metronome'])->assertCreated()->assertJsonPath('pending', true)->json('id');
         $this->getJson('/api/v1/public-forum?q=metronome')->assertJsonPath('found', 0);
         $this->getJson('/api/v1/forum?view=review')->assertForbidden();
-        $this->actingAsCognito($admin)->getJson('/api/v1/forum?view=review')->assertJsonPath('posts.0.id', $reply);
-        $this->postJson('/api/v1/forum', ['action' => 'approve', 'post' => $reply])->assertOk();
+        $this->getJson('/api/v1/moderation-history/comments')->assertForbidden();
+        $version = $this->actingAsCognito($admin)->getJson('/api/v1/forum?view=review')
+            ->assertJsonPath('posts.0.original.id', $root)->assertJsonPath('posts.0.id', $reply)->json('posts.0.reviewVersion');
+        $approval = ['action' => 'approve', 'post' => $reply, 'body' => 'Try a slower metronome'];
+        $this->postJson('/api/v1/forum', $approval + ['reviewVersion' => str_repeat('a', 64)])->assertConflict();
+        $this->postJson('/api/v1/forum', $approval + ['reviewVersion' => $version])->assertOk();
+        $this->getJson('/api/v1/moderation-history/comments')->assertOk()->assertJsonCount(1, 'reviews')
+            ->assertJsonPath('reviews.0.reviewer', $admin->name)
+            ->assertJsonMissingPath('reviews.0.submission')
+            ->assertJsonPath('reviews.0.body', 'Try a slower metronome');
+        $this->assertDatabaseHas('forum_posts', ['id' => $reply, 'body' => 'Try a slower metronome', 'user_id' => $teacher->id]);
         $this->getJson('/api/v1/public-forum?q=metronome')->assertJsonPath('posts.0.match', $reply);
         $this->getJson('/api/v1/public-forum?topic='.$root)->assertJsonCount(2, 'posts');
         $this->getJson('/api/v1/public-forum?view=unanswered')->assertJsonPath('found', 0);
@@ -311,7 +320,9 @@ class ForumTest extends TestCase
         $this->getJson('/api/v1/forum?dashboard=1&topic='.$hidden)->assertJsonPath('posts.0.profile.posts', 2);
         $this->getJson('/api/v1/public-forum?topic='.$archive)->assertJsonPath('posts.0.profile.posts', 1)
             ->assertJsonPath('posts.0.xp', 0)->assertJsonMissingPath('posts.0.wp_author');
-        $this->getJson($url.'?period=archive')->assertJsonPath('questions', 1)->assertJsonPath('medianSeconds', null);
+        $this->getJson($url.'?period=all')->assertJsonPath('pending', true);
+        $this->artisan('insights:refresh')->assertSuccessful();
+        $this->getJson($url.'?period=all')->assertJsonPath('questions', 3);
         $this->getJson($url.'?period=bad')->assertUnprocessable();
         $this->actingAsCognito($user)->postJson('/api/v1/forum', ['action' => 'interest', 'category' => 'Piano', 'enabled' => true])->assertOk();
         $this->getJson('/api/v1/forum?topic='.$root)->assertJsonCount(1, 'related')->assertJsonPath('alerts.0.id', $response)
@@ -366,6 +377,16 @@ class ForumTest extends TestCase
         $reply = $this->actingAsCognito($author)->postJson('/api/v1/forum', [
             'action' => 'reply', 'post' => $root, 'body' => 'Original reply',
         ])->assertCreated()->assertJsonPath('pending', true)->json('id');
+        $this->travel(10)->minutes();
+        $reject = ['action' => 'reject', 'post' => $reply, 'reasons' => ['Profanity or offensive language']];
+        $this->actingAsCognito($admin)->postJson('/api/v1/forum', $reject)->assertOk();
+        $this->actingAsCognito($reader)->getJson($thread)->assertJsonCount(1, 'posts');
+        $this->actingAsCognito($author)->getJson($thread)->assertJsonPath('posts.1.flagReasons', $reject['reasons']);
+        $this->getJson('/api/v1/forum?view=feed&dashboard=1')->assertJsonMissingPath('flags');
+        $this->postJson('/api/v1/forum', ['action' => 'edit', 'post' => $reply, 'body' => 'Original reply'])
+            ->assertJsonPath('pending', true);
+        $this->getJson($thread)->assertJsonMissingPath('posts.1.flagReasons');
+        $this->getJson($public)->assertJsonCount(1, 'posts');
         $approve = ['action' => 'approve', 'post' => $reply];
         $this->actingAsCognito($admin)->postJson('/api/v1/forum', $approve)->assertOk();
         $edit = ['action' => 'edit', 'post' => $reply];
@@ -374,11 +395,32 @@ class ForumTest extends TestCase
         $this->actingAsCognito($reader)->getJson($thread)->assertJsonPath('posts.1.body', 'Original reply');
         $this->getJson($public)->assertJsonPath('posts.1.body', 'Original reply');
         $this->actingAsCognito($admin)->getJson('/api/v1/forum?view=review')->assertJsonPath('posts.0.body', 'First edit');
-        $this->postJson('/api/v1/forum', ['action' => 'reject', 'post' => $reply])->assertOk();
-        $this->actingAsCognito($author)->getJson($thread)->assertJsonPath('posts.1.body', 'Original reply');
+        $reject = ['action' => 'reject', 'post' => $reply];
+        $this->postJson('/api/v1/forum', $reject)->assertUnprocessable();
+        $this->postJson('/api/v1/forum', $reject + ['reasons' => ['Spam or self-promotion']])->assertOk();
+        $this->getJson('/api/v1/moderation-history/comments')->assertJsonCount(1, 'reviews')
+            ->assertJsonPath('reviews.0.status', 'rejected')->assertJsonPath('reviews.0.feedback', 'Spam or self-promotion')
+            ->assertJsonPath('reviews.0.body', 'Original reply')->assertDontSee('First edit');
+        $this->getJson($public)->assertJsonPath('posts.1.body', 'Original reply')->assertJsonMissingPath('posts.1.flagReasons');
+        $this->actingAsCognito($author)->getJson($thread)->assertJsonPath('posts.1.body', 'First edit')
+            ->assertJsonPath('posts.1.flagReasons.0', 'Spam or self-promotion');
         $this->postJson('/api/v1/forum', $edit + ['body' => 'Second edit'])->assertJsonPath('pending', true);
         $this->actingAsCognito($admin)->postJson('/api/v1/forum', $approve)->assertOk();
         $this->getJson($public)->assertJsonPath('posts.1.body', 'Second edit');
+        $this->getJson('/api/v1/moderation-history/comments')->assertOk()->assertJsonCount(1, 'reviews')
+            ->assertJsonPath('reviews.0.body', 'Second edit')->assertJsonPath('reviews.0.status', 'approved')
+            ->assertJsonPath('reviews.0.feedback', null)->assertDontSee('First edit');
+        $this->getJson('/api/v1/insights/forum?period=30')->assertJsonPath('turnaround.comments.count', 4)
+            ->assertJsonPath('turnaround.comments.average', 150);
+        $another = $this->actingAsCognito($author)->postJson('/api/v1/forum', [
+            'action' => 'reply', 'post' => $root, 'body' => 'Another reply',
+        ])->assertCreated()->json('id');
+        $this->actingAsCognito($admin)->postJson('/api/v1/forum', [
+            'action' => 'reject', 'post' => $another, 'reasons' => ['Spam or self-promotion'],
+        ])->assertOk();
+        $this->actingAsCognito($author)->postJson('/api/v1/forum', ['action' => 'delete', 'post' => $another])->assertOk();
+        $this->actingAsCognito($admin)->getJson('/api/v1/moderation-history/comments')->assertDontSee('Another reply');
+        $this->assertDatabaseHas('forum_posts', ['id' => $another, 'status' => 'removed', 'flag_reasons' => null, 'body' => '']);
     }
 
     public function test_owner_edits_are_reviewed_and_deletion_preserves_xp(): void

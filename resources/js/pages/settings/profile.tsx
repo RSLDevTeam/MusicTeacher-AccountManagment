@@ -16,9 +16,11 @@ type PageProps = {
 };
 
 export default function Profile({
+    canDelete,
     mustVerifyEmail,
     status,
 }: {
+    canDelete: boolean;
     mustVerifyEmail: boolean;
     status?: string;
 }) {
@@ -141,7 +143,7 @@ export default function Profile({
                 </Form>
             </div>
 
-            <DeleteUser />
+            {canDelete && <DeleteUser />}
         </>
     );
 }

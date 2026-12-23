@@ -39,7 +39,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        Gate::define('view-dashboard', fn (User $user): bool => $user->hasAnyRole('admin', 'administrator', 'super_admin'));
+        Gate::define('view-dashboard', fn (User $user): bool => $user->hasAnyRole(User::ADMIN_ROLES));
 
         $this->configureDefaults();
     }

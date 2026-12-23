@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Turnaround;
 use App\Models\User;
 use App\Services\ForumDiscovery;
 use App\Services\ForumImpact;
@@ -45,7 +46,7 @@ class ForumController extends Controller
             ->where('private', false)->when($members, fn ($q) => $q->orWhere('members_only', true))))->where(function ($query) use ($author) {
             $query->whereIn('status', app()->environment('local') ? ['published', 'preview'] : ['published']);
             if ($author !== null) {
-                $query->orWhere(fn ($own) => $own->where('status', 'pending')->where('user_id', $author));
+                $query->orWhere(fn ($own) => $own->whereIn('status', ['pending', 'rejected'])->where('user_id', $author));
             }
         });
     }
@@ -94,10 +95,12 @@ class ForumController extends Controller
             ->selectSub($likes, 'likes');
         $match = null;
         $thread = $request->integer('topic');
+        if ($view === 'review') {
+            abort_unless($viewer?->can('view-dashboard'), 403);
+        }
         if ($thread) {
             $list->where('forum_posts.id', $thread);
         } elseif ($view === 'review') {
-            abort_unless($viewer?->can('view-dashboard'), 403);
             $list = DB::table('forum_posts')->where('board_id', $board->id)->where(fn ($q) => $q->where('status', 'pending')->orWhereNotNull('pending_edit'))->oldest('id');
         } else {
             if ($category = $request->input('category')) {
@@ -149,10 +152,10 @@ class ForumController extends Controller
         }
         $directory = $profiles = $legacyProfiles = $archiveScores = [];
         if ($dashboard && ! $thread && in_array($view, ['feed', 'following'])) {
-            $base['alerts'] = ForumDiscovery::alerts((clone $topics)->where('status', '!=', 'pending'), (clone $replies)->where('status', '!=', 'pending'), $uid);
+            $base['alerts'] = ForumDiscovery::alerts((clone $topics)->whereNotIn('status', ['pending', 'rejected']), (clone $replies)->whereNotIn('status', ['pending', 'rejected']), $uid);
         }
         if (! $dashboard && $view !== 'review') {
-            $base += ForumDiscovery::recommendations((clone $topics)->where('status', '!=', 'pending'), (clone $replies)->where('status', '!=', 'pending'), $uid, $following, $thread, $request->boolean('compose'));
+            $base += ForumDiscovery::recommendations((clone $topics)->whereNotIn('status', ['pending', 'rejected']), (clone $replies)->whereNotIn('status', ['pending', 'rejected']), $uid, $following, $thread, $request->boolean('compose'));
         }
         if ($view !== 'review') {
             // Dashboard cards also show public activity only.
@@ -161,7 +164,7 @@ class ForumController extends Controller
             // Only link claimed, visible teachers. The website reads photos and details from its public directory.
             $directory = DB::table('imported_teacher_profiles')
                 ->whereIn('user_id', $rows->pluck('user_id')->filter()->unique())
-                ->whereNotNull('linked_at')->where('draft->visibility', 'show')
+                ->whereNotIn('user_id', User::administratorIds())->whereNotNull('linked_at')->where('draft->visibility', 'show')
                 ->pluck('slug', 'user_id')->all();
             $profiles = ForumDiscovery::profiles($publicTopics, $publicReplies, $rows->pluck('user_id')->filter()->unique()->all());
             $legacyProfiles = ForumDiscovery::profiles($publicTopics, $publicReplies, $rows->whereNull('user_id')->pluck('wp_author')->filter()->unique()->all(), true);
@@ -171,15 +174,31 @@ class ForumController extends Controller
         $mine = $uid ? $actions->whereIn('post_id', $rows->pluck('id'))->get()->groupBy('post_id') : collect();
         $useful = DB::table('forum_actions')->where('kind', 'useful')->whereIn('post_id', $rows->pluck('id'))->pluck('post_id');
         $reactors = $viewer ? DB::table('forum_actions as a')->join('users as u', 'u.id', '=', 'a.user_id')->whereIn('a.post_id', $rows->pluck('id'))->where('a.kind', 'like')->get(['a.post_id', 'a.user_id', 'a.reaction', 'u.name']) : collect();
-        $scores = array_map([ForumImpact::class, 'xp'], ForumImpact::forUsers($rows->pluck('user_id')->merge($reactors->pluck('user_id'))->filter()->unique()->all()));
+        $participants = $rows->pluck('user_id')->merge($reactors->pluck('user_id'))->filter()->unique();
+        $admins = User::administratorIds()->whereIn('users.id', $participants)->pluck('users.id')->flip();
+        $scores = array_map([ForumImpact::class, 'xp'], ForumImpact::forUsers($participants->diff($admins->keys())->all()));
         $labels = DB::table('forum_tags')->whereIn('post_id', $rows->pluck('id'))->orderBy('id')->get()->groupBy('post_id');
         $groups = $reactors->groupBy('post_id');
         $mentioned = ForumMentions::directory($rows);
-        $data = $rows->map(function ($post) use ($mentioned, $directory, $profiles, $legacyProfiles, $archiveScores, $groups, $dashboard, $labels, $scores, $useful, $matches, $mine, $uid, $thread, $view, $request) {
+        $originals = $view === 'review' ? DB::table('forum_posts')
+            ->whereIn('id', $rows->pluck('topic_id')->filter()->unique())
+            ->get(['id', 'title', 'body', 'author'])->keyBy('id') : collect();
+        $data = $rows->map(function ($post) use ($originals, $admins, $mentioned, $directory, $profiles, $legacyProfiles, $archiveScores, $groups, $dashboard, $labels, $scores, $useful, $matches, $mine, $uid, $thread, $view, $request) {
             $slug = ForumDiscovery::link($post)['slug'];
+            $reviewData = $view === 'review' ? [
+                'original' => $originals->get($post->topic_id),
+                'reviewVersion' => $this->reviewVersion($post),
+            ] : [];
             $revision = $post->pending_edit && ($view === 'review' || ($uid && $post->user_id === $uid));
             if ($revision) {
                 $post = (object) array_replace((array) $post, json_decode($post->pending_edit, true));
+            }
+            if ($uid && $post->user_id === $uid && ($post->flag_reasons || $post->status === 'rejected')) {
+                $reviewData['flagReasons'] = json_decode($post->flag_reasons ?? '[]', true);
+                if ($post->flagged_edit) {
+                    $reviewData['flaggedEdit'] = true;
+                    $post = (object) array_replace((array) $post, json_decode($post->flagged_edit, true));
+                }
             }
             $hit = $matches?->get($post->id)?->first();
             $text = $hit->body ?? $post->body;
@@ -197,11 +216,15 @@ class ForumController extends Controller
                 if ($person->user_id === $uid) {
                     $reaction = $kind;
                 } else {
-                    $people[$kind][] = ['name' => $person->name, 'xp' => $scores[$person->user_id] ?? 0];
+                    $people[$kind][] = [
+                        'name' => $person->name, 'xp' => $scores[$person->user_id] ?? 0,
+                        ...($admins->has($person->user_id) ? ['teamTitle' => User::teamTitle($person->user_id)] : []),
+                    ];
                 }
             }
 
             return [
+                ...$reviewData,
                 'pending' => $post->status === 'pending' || $revision, 'revision' => $revision, 'membersOnly' => (bool) $post->members_only,
                 'mentions' => $hit ? [] : ForumMentions::present($post->mentions ?? null, $mentioned),
                 'directorySlug' => $directory[$post->user_id] ?? null,
@@ -209,6 +232,7 @@ class ForumController extends Controller
                 'formatted' => ($dashboard || $thread || $view === 'review') ? $post->formatted : null,
                 'images' => array_column(json_decode($post->images ?? '[]', true), 'alt'),
                 'id' => $post->id, 'title' => $post->title, 'slug' => $slug,
+                'teamTitle' => $admins->has($post->user_id) ? User::teamTitle($post->user_id) : null,
                 'tags' => $labels->get($post->id)?->pluck('tag') ?? [$post->category], 'xp' => $post->user_id ? ($scores[$post->user_id] ?? 0) : ($archiveScores[$post->wp_author] ?? null), 'category' => $post->category, 'author' => $post->author, 'body' => $text, 'date' => $post->created_at,
                 'active' => $post->active ?? $post->created_at, 'closed' => (bool) $post->closed,
                 'replies' => (int) ($post->replies ?? 0), 'likes' => (int) ($post->likes ?? 0),
@@ -237,10 +261,18 @@ class ForumController extends Controller
             ->get(['p.slug as handle', 'u.name']));
     }
 
+    private function reviewVersion(object $post): string
+    {
+        return hash('sha256', json_encode([$post->title, $post->body, $post->pending_edit, $post->status]));
+    }
+
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
             'action' => 'required|in:interest,start,reply,like,save,follow,useful,tried,approve,reject,read,edit,delete',
+            'reasons' => 'required_if:action,reject|array|list|min:1|max:5',
+            'reasons.*' => 'required|string|distinct|in:Spam or self-promotion,Profanity or offensive language,Harassment or personal attacks,Personal or sensitive information,Off-topic or duplicate content',
+            'reviewVersion' => 'sometimes|string|size:64',
             'post' => 'required_unless:action,start,interest|integer|min:1',
             'title' => 'required_if:action,start|string|min:6|max:150',
             'category' => 'required_if:action,interest|string|max:60',
@@ -264,26 +296,58 @@ class ForumController extends Controller
         abort_if(($data['audience'] ?? 'public') !== 'public' && ! $request->boolean('dashboard'), 422);
         if (in_array($action, ['approve', 'reject'])) {
             abort_unless($viewer->can('view-dashboard'), 403);
-            $target = DB::table('forum_posts')->find($data['post']);
-            if ($target?->pending_edit) {
-                DB::transaction(function () use ($target, $action) {
-                    $query = DB::table('forum_posts')->where('id', $target->id)->where('status', 'published');
-                    $current = (clone $query)->lockForUpdate()->first();
-                    abort_unless($current?->pending_edit === $target->pending_edit, 409);
-                    $changes = $action === 'approve' ? json_decode($target->pending_edit, true) : [];
-                    $query->update($changes + ['pending_edit' => null]);
-                });
-
-                return response()->json(['ok' => true]);
-            }
-            if ($action === 'approve') {
-                foreach (array_filter([$target?->topic_id, $target?->parent_id]) as $parent) {
-                    abort_unless($this->posts(true)->where('id', $parent)->exists(), 409, 'Approve the parent post first.');
+            DB::transaction(function () use ($data, $action, $viewer) {
+                $query = DB::table('forum_posts')->where('id', $data['post']);
+                $post = (clone $query)->lockForUpdate()->first();
+                $revision = $post?->status === 'published' && $post->pending_edit;
+                abort_unless($revision || $post?->status === 'pending', 409);
+                if (isset($data['reviewVersion'])) {
+                    abort_unless($this->reviewVersion($post) === $data['reviewVersion'], 409);
                 }
-            }
-            $changed = DB::table('forum_posts')->where('id', $data['post'])->where('status', 'pending')
-                ->update(['status' => $action === 'approve' ? 'published' : 'rejected']);
-            abort_unless($changed, 409);
+                $approve = $action === 'approve';
+                $edit = $revision ? json_decode($post->pending_edit, true) : [];
+                $changes = $approve ? $edit : [];
+                if (! $revision) {
+                    if ($approve) {
+                        foreach (array_filter([$post->topic_id, $post->parent_id]) as $parent) {
+                            abort_unless($this->posts(true)->where('id', $parent)->exists(), 409, 'Approve the parent post first.');
+                        }
+                    }
+                    $changes['status'] = $approve ? 'published' : 'rejected';
+                }
+                if ($approve && isset($data['body'])) {
+                    // Moderator replacements are plain text. Never publish the old HTML or mentions.
+                    $changes['body'] = $data['body'];
+                    $changes['formatted'] = null;
+                    $changes['mentions'] = null;
+                }
+                if ($approve && ! $post->topic_id && isset($data['title'])) {
+                    $changes['title'] = $data['title'];
+                }
+                $submittedAt = $post->queued_at ?? ($revision ? null : $post->created_at);
+                // One decision per post. Never copy comment text into the review history.
+                DB::table('forum_reviews')->upsert([[
+                    'post_id' => $post->id,
+                    'reviewer_id' => $viewer->id,
+                    'status' => $approve ? 'approved' : 'rejected',
+                    'revision' => $revision,
+                    'edited' => $approve && (
+                        ($changes['body'] ?? $post->body) !== ($edit['body'] ?? $post->body)
+                        || ($changes['title'] ?? $post->title) !== ($edit['title'] ?? $post->title)
+                    ),
+                    'feedback' => $approve ? null : implode("\n", $data['reasons']),
+                    'submitted_at' => $submittedAt,
+                    'reviewed_at' => now(),
+                ]], ['post_id']);
+                Turnaround::record('comments', $submittedAt);
+                $query->update($changes + [
+                    'queued_at' => null,
+                    'pending_edit' => null,
+                    'flagged_edit' => ! $approve && $revision ? $post->pending_edit : null,
+                    'flag_reasons' => $approve ? null : json_encode($data['reasons'], JSON_THROW_ON_ERROR),
+                ]);
+            });
+            // Future subscription notifications belong after a committed approval only.
 
             return response()->json(['ok' => true]);
         }
@@ -312,6 +376,8 @@ class ForumController extends Controller
         abort_if(! $post && $action !== 'start', 404);
         $root = $post?->topic_id ? $this->posts($dashboard, $viewer->id, true)->find($post->topic_id) : $post;
         abort_if($post && ! $root, 404);
+        $flagged = $post && ($post->status === 'rejected' || ($post->user_id === $viewer->id && $post->flag_reasons));
+        abort_if(($flagged || $root?->status === 'rejected') && ! in_array($action, ['edit', 'delete']), 422);
         if (in_array($action, ['edit', 'delete'])) {
             abort_unless($post->user_id === $viewer->id, 403);
             if ($action === 'delete') {
@@ -360,7 +426,7 @@ class ForumController extends Controller
         abort_if($root?->closed, 403);
         $xp = ForumImpact::xp(ForumImpact::forUser($viewer->id));
         $status = $viewer->can('view-dashboard') || $xp >= ForumImpact::DIRECT_PUBLISH_XP ? 'published' : 'pending';
-        if ($post?->status === 'pending' || $root?->status === 'pending') {
+        if ($flagged || ($action === 'edit' && $post->pending_edit) || $post?->status === 'pending' || $root?->status === 'pending') {
             $status = 'pending';
         }
         if (isset($data['formatted'])) {
@@ -383,12 +449,18 @@ class ForumController extends Controller
             $review = $status === 'pending' && $post->status === 'published';
             DB::transaction(function () use ($root, $post, $changes, $review) {
                 $this->lockThread($root, $post);
-                DB::table('forum_posts')->where('id', $post->id)->update($review
-                    ? ['pending_edit' => json_encode($changes, JSON_THROW_ON_ERROR)]
-                    : $changes + ['pending_edit' => null]);
+                $update = $review ? ['pending_edit' => json_encode($changes, JSON_THROW_ON_ERROR)]
+                    : $changes + ['pending_edit' => null];
+                if ($review || in_array($post->status, ['pending', 'rejected'])) {
+                    $update['queued_at'] = now();
+                }
+                if ($post->status === 'rejected') {
+                    $update['status'] = 'pending';
+                }
+                DB::table('forum_posts')->where('id', $post->id)->update($update + ['flagged_edit' => null, 'flag_reasons' => null]);
             });
 
-            return response()->json(['id' => $post->id, 'pending' => $review || $post->status === 'pending']);
+            return response()->json(['id' => $post->id, 'pending' => $status === 'pending']);
         }
         $tags ??= [];
         $images = [];
@@ -409,6 +481,7 @@ class ForumController extends Controller
                     'board_id' => $board->id, 'topic_id' => $root?->id, 'parent_id' => $post?->topic_id ? $post->id : null,
                     'mentions' => $data['mentions'],
                     'title' => $root ? null : $data['title'], 'body' => $data['body'], 'category' => $root?->category ?? $data['category'],
+                    'queued_at' => $status === 'pending' ? now() : null,
                     'author' => $viewer->name, 'user_id' => $viewer->id, 'status' => $status, 'created_at' => now(),
                 ]);
 
@@ -432,6 +505,9 @@ class ForumController extends Controller
         foreach ([$root->id => $root, $post->id => $post] as $row) {
             $current = DB::table('forum_posts')->where('id', $row->id)->lockForUpdate()->first();
             abort_unless($current && $current->status === $row->status, 409);
+            if ($row->id === $post->id) {
+                abort_unless($current->pending_edit === $post->pending_edit && $current->flag_reasons === $post->flag_reasons, 409);
+            }
         }
     }
 
@@ -451,7 +527,7 @@ class ForumController extends Controller
             $targets->update([
                 'status' => DB::raw("case when status in ('published', 'deleted') then 'deleted' else 'removed' end"),
                 'author' => '', 'title' => null, 'category' => '', 'body' => '', 'formatted' => null,
-                'images' => null, 'pending_edit' => null, 'mentions' => null,
+                'images' => null, 'pending_edit' => null, 'flagged_edit' => null, 'flag_reasons' => null, 'mentions' => null,
             ]);
 
             return $paths->all();

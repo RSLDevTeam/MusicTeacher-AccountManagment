@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Turnaround;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -79,7 +80,15 @@ class SupportController extends Controller
                 abort_unless($ticket, 404);
                 $id = $ticket->id;
                 $resolve = $data['action'] === 'resolve';
+                if ($resolve && $ticket->status === 'resolved') {
+                    return $id;
+                }
+                $first = $resolve && ! $ticket->first_resolved_at;
+                if ($first) {
+                    Turnaround::record('support', $ticket->created_at, $now->toDateTimeString());
+                }
                 DB::table('support_tickets')->where('id', $id)->update([
+                    ...($first ? ['first_resolved_at' => $now] : []),
                     'status' => $resolve ? 'resolved' : ($staff ? 'answered' : 'open'),
                     'updated_at' => $now,
                 ]);

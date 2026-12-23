@@ -51,10 +51,11 @@ class FeedbackTest extends TestCase
         $this->actingAsCognito(User::factory()->create())->postJson($url, $release)->assertForbidden();
         $this->actingAsCognito($admin)->postJson($url, $release)->assertJsonValidationErrors('version');
         $this->postJson($url, $release + ['version' => 'soon'])->assertUnprocessable();
+        $this->postJson(self::URL, ['action' => 'comment', 'item' => 1, 'body' => 'Team reply'])->assertOk();
         $this->postJson($url, $release + ['version' => '2.1'])->assertOk();
         $this->getJson(self::URL.'?status=released')->assertJsonPath('items.0.version', '2.1');
         $this->postJson($url, ['item' => 1, 'status' => 'development'])->assertOk();
-        $this->getJson(self::URL.'?item=1')->assertJsonPath('item.version', null)
+        $this->getJson(self::URL.'?item=1')->assertJsonPath('pinned.body', 'Team reply')->assertJsonCount(2, 'comments')->assertJsonPath('item.version', null)
             ->assertJsonPath('comments.1.body', 'Status changed to Released in version 2.1.')->assertJsonPath('comments.1.staff', 1);
     }
 }

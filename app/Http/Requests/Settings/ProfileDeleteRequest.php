@@ -10,6 +10,11 @@ class ProfileDeleteRequest extends FormRequest
 {
     use PasswordValidationRules;
 
+    public function authorize(): bool
+    {
+        return ! $this->user()->can('view-dashboard');
+    }
+
     /**
      * Get the validation rules that apply to the request.
      *

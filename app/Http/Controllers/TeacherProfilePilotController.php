@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Turnaround;
 use App\Services\TeacherProfileMedia;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -96,7 +97,7 @@ class TeacherProfilePilotController extends Controller
 
         return response()->json([
             'draft' => collect($draft)->except(['photo', 'gallery_paths'])->all(),
-            'review' => $this->complete($draft) ? $review : null,
+            'review' => ($this->complete($draft) || $review?->status === 'changes_requested') ? $review : null,
             'hasPhoto' => isset($draft['photo']),
         ])->header('Cache-Control', 'private, no-store');
     }
@@ -108,6 +109,27 @@ class TeacherProfilePilotController extends Controller
             $current = DB::table('imported_teacher_profiles')->lockForUpdate()->find($profile->id);
             abort_unless($current && (int) $current->user_id === $request->user()->id, 404);
             $previous = json_decode($current->draft ?? '{}', true);
+            $guided = $request->has('review_id');
+            if ($guided) {
+                $request->validate(['review_id' => ['required', 'integer', 'min:1']]);
+                $review = DB::table('teacher_profile_reviews')->where('profile_id', $current->id)
+                    ->latest('id')->lockForUpdate()->first(['id', 'status', 'feedback']);
+                abort_unless($review?->id === $request->integer('review_id') && $review->status === 'changes_requested',
+                    409, 'Your profile has changed. Reload to see its latest status.');
+
+                // Reuse the normal profile validation without copying untouched fields from the browser.
+                $request->mergeIfMissing(['currency' => strtoupper($previous['currency'] ?? '')] + array_intersect_key($previous, array_flip([
+                    'bio', 'instruments', 'terms_accepted', 'formats', 'location', 'latitude', 'longitude', 'prices',
+                ])));
+                if ($request->hasFile('photo_file')) {
+                    $photos = $previous['photos'] ?? ['gallery' => [], 'cover' => null];
+                    $photos['portrait'] = $request->input('portrait_tags', []);
+                    $request->merge(['photos' => $photos]);
+                }
+                if (str_contains($review->feedback ?? '', 'profile image') && ! $request->hasFile('photo_file')) {
+                    throw ValidationException::withMessages(['photo_file' => 'Choose a replacement profile photo.']);
+                }
+            }
             $required = static fn (string $key) => filled($previous[$key] ?? null) ? 'required' : 'nullable';
             $input = $request->input('instruments');
             $instruments = is_string($input) ? array_unique(array_filter(array_map('trim', explode(',', $input)))) : [];
@@ -164,22 +186,17 @@ class TeacherProfilePilotController extends Controller
                 'gallery_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
                 'photo_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             ]);
+            if ($guided && str_contains($review->feedback ?? '', 'appropriate handle')) {
+                $data += $request->validate(['proposed_handle' => [
+                    'required', 'string', 'min:3', 'max:30', 'regex:/^[a-z]+(-[a-z]+)*$/D',
+                    Rule::unique('imported_teacher_profiles', 'slug'), Rule::unique('admin_profiles', 'handle'),
+                ]]);
+            }
             $boards = $data['exam_boards'] ?? [];
             if (count($boards) > 1 && in_array(self::CHOICES['exam_boards'][0], $boards, true)) {
                 throw ValidationException::withMessages(['exam_boards' => 'Choose exam boards or indicate that you do not teach grades.']);
             }
-            foreach (['bio', 'cancellation_policy'] as $field) {
-                if (! isset($data[$field])) {
-                    continue;
-                }
-                $plain = preg_replace('~</?(?:p|br|div|strong|b|em|i|u|ol|ul|li|blockquote)>~', '', $data[$field]);
-                if (str_contains($plain, '<')) {
-                    throw ValidationException::withMessages([$field => 'Use basic text formatting only.']);
-                }
-            }
-            if (isset($data['bio']) && ! $this->hasBio($data['bio'])) {
-                throw ValidationException::withMessages(['bio' => 'Enter at least two characters.']);
-            }
+            $this->validateText($data);
             unset($data['photo_file'], $data['gallery_file']);
             if (isset($data['photos'])) {
                 $ids = array_column($data['photos']['gallery'], 'id');
@@ -225,6 +242,9 @@ class TeacherProfilePilotController extends Controller
                 $draft['photo'] = $this->media->put($current->guid, $request->file('photo_file'));
             }
 
+            if ($guided && ! $this->complete($draft)) {
+                throw ValidationException::withMessages(['profile' => 'Complete your profile essentials in Edit profile.']);
+            }
             DB::table('imported_teacher_profiles')->where('id', $profile->id)
                 ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
 
@@ -289,19 +309,21 @@ class TeacherProfilePilotController extends Controller
     {
         $reviews = DB::table('teacher_profile_reviews as review')
             ->join('imported_teacher_profiles as profile', 'profile.id', '=', 'review.profile_id')
+            ->whereNotIn('profile.user_id', \App\Models\User::administratorIds())
             ->where('review.status', 'pending')->orderBy('review.id')
-            ->get(['review.id', 'review.snapshot', 'profile.slug'])
+            ->get(['review.id', 'review.snapshot', 'review.created_at', 'profile.slug'])
             ->map(function (object $review): array {
                 $snapshot = json_decode($review->snapshot, true);
 
                 return [
                     'id' => $review->id,
                     'slug' => $review->slug,
+                    'submitted' => $review->created_at,
                     'complete' => $this->complete($snapshot),
                     'hasPhoto' => isset($snapshot['photo']),
                     'snapshot' => collect($snapshot)->except(['photo', 'gallery_paths'])->all(),
                 ];
-            })->where('complete', true)->values();
+            })->values();
 
         return response()->json(['reviews' => $reviews])->header('Cache-Control', 'private, no-store');
     }
@@ -311,40 +333,117 @@ class TeacherProfilePilotController extends Controller
         $submission = DB::table('teacher_profile_reviews')->find($review);
         abort_unless($submission, 404);
 
-        return $this->servePhoto(json_decode($submission->snapshot, true), $image);
+        return $this->servePhoto(json_decode($submission->moderated_snapshot ?? $submission->snapshot, true), $image);
+    }
+
+    private function validateText(array $data): void
+    {
+        foreach (['bio', 'cancellation_policy'] as $field) {
+            if (! isset($data[$field])) {
+                continue;
+            }
+            $plain = preg_replace('~</?(?:p|br|div|strong|b|em|i|u|ol|ul|li|blockquote)>~', '', $data[$field]);
+            if (str_contains($plain, '<')) {
+                throw ValidationException::withMessages([$field => 'Use basic text formatting only.']);
+            }
+        }
+        if (isset($data['bio']) && ! $this->hasBio($data['bio'])) {
+            throw ValidationException::withMessages(['bio' => 'Enter at least two characters.']);
+        }
+    }
+
+    private function correctSnapshot(Request $request, array $snapshot): array
+    {
+        $gallery = array_column($snapshot['photos']['gallery'] ?? [], null, 'id');
+        $instruments = array_diff(array_map('trim', explode(',', $snapshot['instruments'] ?? '')), ['Multiple Instruments', '']);
+        $data = $request->validate([
+            'corrections' => ['sometimes', 'array:bio,cancellation_policy,photos'],
+            'corrections.bio' => ['sometimes', 'required', 'string', 'max:10000'],
+            'corrections.cancellation_policy' => ['sometimes', 'nullable', 'string', 'max:10000'],
+            'corrections.photos' => ['sometimes', 'array', 'list', 'max:'.(count($gallery) + 1)],
+            'corrections.photos.*' => ['array:id,tags', 'required_array_keys:id,tags'],
+            'corrections.photos.*.id' => ['required', 'string', 'distinct', Rule::in(['portrait', ...array_keys($gallery)])],
+            'corrections.photos.*.tags' => ['nullable', 'array', 'list', 'max:'.count($instruments)],
+            'corrections.photos.*.tags.*' => ['required', 'string', Rule::in($instruments)],
+        ])['corrections'] ?? [];
+        $this->validateText($data);
+        $changes = $data['photos'] ?? [];
+        unset($data['photos']);
+        if ($changes) {
+            $snapshot['photos'] ??= ['portrait' => [], 'cover' => null];
+            foreach ($changes as ['id' => $id, 'tags' => $tags]) {
+                // Null removes the photo. An empty list keeps it without instrument tags.
+                if ($id === 'portrait') {
+                    if ($tags === null) {
+                        unset($snapshot['photo']);
+                    }
+                    $snapshot['photos']['portrait'] = array_values(array_unique($tags ?? []));
+                } elseif ($tags === null) {
+                    unset($gallery[$id], $snapshot['gallery_paths'][$id]);
+                    if (($snapshot['photos']['cover'] ?? null) === $id) {
+                        $snapshot['photos']['cover'] = null;
+                    }
+                } else {
+                    $gallery[$id]['tags'] = array_values(array_unique($tags));
+                }
+            }
+            $snapshot['photos']['gallery'] = array_values($gallery);
+        }
+
+        return array_replace($snapshot, $data);
     }
 
     public function decide(Request $request, int $review): JsonResponse
     {
         $data = $request->validate([
             'decision' => ['required', Rule::in(['approved', 'changes_requested'])],
-            'checked' => ['required_if:decision,approved', 'accepted_if:decision,approved'],
             'feedback' => ['required_if:decision,changes_requested', 'nullable', 'string', 'max:2000'],
         ]);
 
-        if ($data['decision'] === 'approved') {
-            $submission = DB::table('teacher_profile_reviews')->where('status', 'pending')->find($review);
-            abort_unless($submission, 409, 'This submission is no longer pending.');
-            if (! $this->complete(json_decode($submission->snapshot, true))) {
+        DB::transaction(function () use ($review, $request, $data) {
+            // Take the same locks in the same order as a teacher save.
+            $reviews = DB::table('teacher_profile_reviews')->where('id', $review)->where('status', 'pending');
+            $profileId = (clone $reviews)->value('profile_id');
+            $profile = DB::table('imported_teacher_profiles')->whereNotIn('user_id', \App\Models\User::administratorIds())
+                ->lockForUpdate()->find($profileId);
+            $submission = (clone $reviews)->lockForUpdate()->first();
+            abort_unless($profile && $submission, 409, 'This submission is no longer pending.');
+            $original = json_decode($submission->snapshot, true);
+            $snapshot = $this->correctSnapshot($request, $original);
+            if ($data['decision'] === 'approved' && ! $this->complete($snapshot)) {
                 throw ValidationException::withMessages(['decision' => 'The teacher must complete all profile essentials first.']);
             }
-        }
-
-        $updated = DB::table('teacher_profile_reviews')->where('id', $review)->where('status', 'pending')
-            ->update([
+            $corrected = null;
+            if ($original !== $snapshot) {
+                abort_unless(json_decode($profile->draft, true) == $original, 409);
+                $corrected = json_encode($snapshot, JSON_THROW_ON_ERROR);
+                DB::table('imported_teacher_profiles')->where('id', $profileId)
+                    ->update(['draft' => $corrected, 'updated_at' => now()]);
+            }
+            $notes = array_filter([$data['feedback'] ?? null]);
+            if (count($snapshot['photos']['gallery'] ?? []) < count($original['photos']['gallery'] ?? [])) {
+                $notes[] = 'We removed teaching photos that did not meet our photo guidelines.';
+            }
+            if ($data['decision'] === 'approved' && ! $notes && $corrected) {
+                $notes[] = 'We made small changes to your profile. You can review them below.';
+            }
+            Turnaround::record('profiles', $submission->created_at);
+            $reviews->update([
+                'moderated_snapshot' => $corrected,
                 'status' => $data['decision'],
-                'feedback' => $data['feedback'] ?? null,
+                'feedback' => $notes ? implode("\n", $notes) : null,
                 'reviewer_id' => $request->user()->id,
                 'reviewed_at' => now(),
                 'updated_at' => now(),
             ]);
-        abort_unless($updated, 409, 'This submission is no longer pending.');
+        });
 
         return response()->json(['status' => $data['decision']])->header('Cache-Control', 'private, no-store');
     }
 
     private function profile(Request $request): object
     {
+        abort_if($request->user()->can('view-dashboard'), 403);
         $profile = DB::table('imported_teacher_profiles')->where('user_id', $request->user()->id)->first();
         abort_unless($profile, 404);
 

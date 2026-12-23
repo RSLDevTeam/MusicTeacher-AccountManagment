@@ -107,6 +107,40 @@ class TeacherAccountTest extends TestCase
         $this->assertDatabaseHas('account_exit_counts', ['reason' => 'fully_booked', 'total' => 1]);
     }
 
+    public function test_delegated_deletion_removes_only_the_selected_teacher_and_preserves_admin_login(): void
+    {
+        $this->teacher->assignRole(\Spatie\Permission\Models\Role::findOrCreate('teacher', 'web'));
+        $admin = User::factory()->create();
+        $admin->assignRole(\Spatie\Permission\Models\Role::findOrCreate('administrator', 'web'));
+        $subject = '22222222-2222-2222-2222-222222222222';
+        DB::table('cognito_identities')->insert(['user_id' => $admin->id, 'subject' => $subject,
+            'issuer' => 'https://cognito-idp.eu-west-2.amazonaws.com/eu-west-2_TEST']);
+        $this->actingAsCognito($admin)->withSession(['cognito.authenticated.subject' => $subject]);
+        session()->save();
+        $this->withCookie(config('session.cookie'), session()->getId())->withCredentials();
+        $this->postJson('/api/v1/admin-users/view-as', ['teacher' => $this->teacher->id])->assertOk();
+        $nonce = $this->getJson('/api/v1/home')->json('teacherView');
+        $headers = ['X-Teacher-View' => $nonce];
+        $this->postJson('/api/v1/account/name', ['first_name' => 'Guest', 'last_name' => 'Teacher'], $headers)->assertOk();
+        $this->assertSame('Guest Teacher', $this->teacher->fresh()->name);
+        $url = '/api/v1/account/delete';
+        $data = ['teacher_id' => $this->teacher->id, 'confirmation' => 'DELETE', 'reasons' => ['other']];
+        $this->postJson($url, $data)->assertConflict();
+        $this->postJson($url, ['teacher_id' => $admin->id] + $data, $headers)->assertConflict();
+        $this->postJson($url, ['confirmation' => ''] + $data, $headers)->assertUnprocessable();
+        $this->assertModelExists($this->teacher);
+        $this->postJson($url, $data, $headers)->assertOk()->assertJsonPath('returnToAdmin', true);
+        $this->assertModelMissing($this->teacher);
+        $this->assertModelExists($admin);
+        $this->assertAuthenticatedAs($admin);
+        $this->assertDatabaseHas('cognito_identities', ['subject' => $subject, 'user_id' => $admin->id]);
+        $this->assertDatabaseHas('cognito_identities', ['subject' => self::SUBJECT, 'user_id' => null]);
+        $this->assertNull($this->aws->getLastCommand());
+        $this->getJson('/api/v1/home')->assertJsonPath('canViewAdministration', true)->assertJsonPath('name', $admin->name);
+        $this->postJson($url, $data, $headers)->assertConflict();
+        $this->assertModelExists($admin);
+    }
+
     public function test_a_different_sso_subject_cannot_delete_the_account(): void
     {
         $this->actingAsCognito($this->teacher)->withSession(['cognito.authenticated.subject' => 'other']);

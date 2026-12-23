@@ -40,9 +40,11 @@ class FeedbackController extends Controller
             $comments = DB::table('feedback_comments')->where('item_id', $item->id)
                 ->select('id', 'body', 'staff', 'created_at')
                 ->selectRaw('case when user_id = ? then 1 else 0 end as mine', [$user])
-                ->orderByDesc('id')->simplePaginate(30);
+                ->orderByDesc('id');
+            $pinned = (clone $comments)->where('staff', true)->where('status_event', false)->first();
+            $comments = $comments->when($pinned, fn ($q) => $q->where('id', '!=', $pinned->id))->simplePaginate(30);
 
-            return $this->result(['item' => $item, 'comments' => $comments->items(), 'more' => $comments->hasMorePages()]);
+            return $this->result(['item' => $item, 'pinned' => $pinned, 'comments' => $comments->items(), 'more' => $comments->hasMorePages()]);
         }
 
         foreach (['kind', 'status'] as $field) {
@@ -122,7 +124,7 @@ class FeedbackController extends Controller
             };
             DB::table('feedback_comments')->insert([
                 'item_id' => $id, 'user_id' => $request->user()->id, 'staff' => true,
-                'body' => 'Status changed to '.$label.'.', 'created_at' => now(),
+                'status_event' => true, 'body' => 'Status changed to '.$label.'.', 'created_at' => now(),
             ]);
         });
 
