@@ -37,6 +37,15 @@ class HandleCognitoAuthentication
             $user = $request->user($request->session()->get('cognito.authenticated.guard'));
 
             if ($user instanceof User && $response->getTargetUrl() === '/rsl-awards/' && ($destination = config('cognito.frontend_home'))) {
+                $forum = $request->session()->pull('musicteacher.forum');
+                if ($forum) {
+                    $destination = Str::beforeLast(rtrim($destination, '/'), '/rsl-awards').'/forums'.match ($forum) {
+                        'compose' => '?compose=1',
+                        'singing-compose' => '/singing?compose=1',
+                        'index' => '',
+                        default => '/'.$forum,
+                    };
+                }
                 $response->setTargetUrl($destination);
             } elseif ($user instanceof User && Gate::forUser($user)->allows('view-dashboard')) {
                 $response->setTargetUrl(route('dashboard'));

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Settings\TeacherAccountController;
 use App\Http\Controllers\TeacherProfilePilotController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -30,6 +31,8 @@ Route::post('logout', [AuthenticationController::class, 'logout'])->block(120, 1
 Route::get('auth/musicteacher', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
     $request->session()->put('url.intended', '/rsl-awards/');
+    $forum = $request->query('forum');
+    $request->session()->put('musicteacher.forum', is_string($forum) && preg_match('/^(index|compose|singing-compose|[1-9][0-9]{0,14})$/D', $forum) ? $forum : null);
 
     return redirect(route(config('cognito.routes.name_prefix').'login', absolute: false));
 })->block(120, 10)->name('musicteacher.login');
@@ -55,6 +58,7 @@ Route::get('api/v1/home', function (Request $request): Response {
         'canViewAdministration' => $request->user()->can('view-dashboard'),
         'csrfToken' => $request->session()->token(),
         'teacherProfile' => $profile,
+        'forumImpact' => \App\Services\ForumImpact::forUser($request->user()->id),
     ])->header('Cache-Control', 'private, no-store');
 })->middleware(['auth', 'cognito', 'verified'])->name('musicteacher.home');
 
@@ -64,6 +68,13 @@ Route::middleware(['auth', 'cognito'])->group(function () {
         ->middleware(['signed', 'throttle:6,1'])->name('verification.verify');
     Route::post('email/verification-notification', [EmailVerificationNotificationController::class, 'store'])
         ->middleware('throttle:6,1')->name('verification.send');
+});
+
+Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1/account')->group(function () {
+    Route::get('/', [TeacherAccountController::class, 'show']);
+    Route::post('{action}', [TeacherAccountController::class, 'update'])
+        ->whereIn('action', ['name', 'email', 'verify-email', 'password', 'delete'])
+        ->middleware('throttle:6,1')->block(30, 5);
 });
 
 Route::middleware(['auth', 'cognito', 'verified'])->prefix('api/v1')->controller(TeacherProfilePilotController::class)->group(function () {
@@ -83,3 +94,14 @@ Route::inertia('dashboard', 'dashboard')
     ->name('dashboard');
 
 require __DIR__.'/settings.php';
+
+Route::prefix('api/v1')->controller(\App\Http\Controllers\ForumController::class)->group(function () {
+    Route::get('public-forum/image/{id}/{index}', 'image')->whereNumber(['id','index']);
+    Route::get('public-forum', 'index');
+    Route::middleware(['auth', 'cognito', 'verified'])->group(function () {
+        Route::get('insights/forum', \App\Http\Controllers\ForumInsightsController::class)->middleware('can:view-dashboard');
+        Route::get('forum/image/{id}/{index}', 'image')->whereNumber(['id','index'])->name('forum.image');
+        Route::get('forum', 'index')->name('forum.member');
+        Route::post('forum', 'store')->middleware('throttle:20,1');
+    });
+});

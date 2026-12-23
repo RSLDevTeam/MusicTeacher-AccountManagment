@@ -63,8 +63,10 @@ class CognitoUserResolver implements UserResolver
 
             $user->email = $email;
             $user->email_verified_at = Carbon::now();
-            $user->name = Str::substr($identity->name
-                ?? (trim(($identity->givenName ?? '').' '.($identity->familyName ?? '')) ?: ($identity->username ?? 'Cognito user')), 0, 255);
+            if (! $user->has_local_name) {
+                $user->name = Str::substr($identity->name
+                    ?? (trim(($identity->givenName ?? '').' '.($identity->familyName ?? '')) ?: ($identity->username ?? 'Cognito user')), 0, 255);
+            }
             $user->save();
 
             if ($link === null) {

@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Auth\CognitoAccessPolicy;
 use App\Auth\CognitoUserResolver;
 use App\Models\User;
+use Aws\CognitoIdentityProvider\CognitoIdentityProviderClient;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -13,6 +14,7 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
 use RSL\LaravelCognito\Contracts\AccessPolicy;
 use RSL\LaravelCognito\Contracts\UserResolver;
+use RSL\LaravelCognito\Services\Settings;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -21,6 +23,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->bind(CognitoIdentityProviderClient::class, fn () => new CognitoIdentityProviderClient([
+            'region' => app(Settings::class)->get('region'),
+            'version' => 'latest',
+            'credentials' => false,
+            'retries' => 0,
+            'http' => ['connect_timeout' => 3, 'timeout' => 6],
+        ]));
         $this->app->bind(UserResolver::class, CognitoUserResolver::class);
         $this->app->bind(AccessPolicy::class, CognitoAccessPolicy::class);
     }

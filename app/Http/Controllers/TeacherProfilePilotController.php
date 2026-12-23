@@ -12,7 +12,7 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 class TeacherProfilePilotController extends Controller
 {
-    // One of the six slots is reserved for the portrait.
+    // One of the six slots is reserved for the portrait. The cover comes from the gallery.
     private const MAX_GALLERY_PHOTOS = 5;
 
     // Lesson price currencies offered by the profile editor (Stripe presentment).
@@ -148,16 +148,19 @@ class TeacherProfilePilotController extends Controller
                 'prices.*' => ['required', 'array:minutes,amount_minor'],
                 'prices.*.minutes' => ['required', 'integer', 'distinct', Rule::in([15, 30, 45, 60, 90])],
                 'prices.*.amount_minor' => ['required', 'integer', 'between:1,100000000'],
-                'photos' => ['sometimes', 'array:portrait,gallery', 'required_array_keys:portrait,gallery'],
+                'photos' => ['sometimes', 'array:portrait,gallery,cover,defaultPosition', 'required_array_keys:portrait,gallery'],
                 'photos.portrait' => ['array', 'list'],
                 'photos.portrait.*' => $tag,
+                'photos.defaultPosition' => ['sometimes', 'integer', 'between:0,100'],
+                'photos.cover' => ['nullable', 'uuid'],
                 // Keep older galleries editable without allowing extra uploads above the limit.
                 'photos.gallery' => ['array', 'list', 'max:'.max(self::MAX_GALLERY_PHOTOS, count($previous['gallery_paths'] ?? []))],
-                'photos.gallery.*' => ['array:id,tags,space', 'required_array_keys:id,tags,space'],
+                'photos.gallery.*' => ['array:id,tags,space,position', 'required_array_keys:id,tags,space'],
                 'photos.gallery.*.id' => ['required', 'uuid', 'distinct'],
                 'photos.gallery.*.tags' => ['array', 'list'],
                 'photos.gallery.*.tags.*' => $tag,
                 'photos.gallery.*.space' => ['boolean'],
+                'photos.gallery.*.position' => ['sometimes', 'integer', 'between:0,100'],
                 'gallery_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
                 'photo_file' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             ]);
@@ -185,8 +188,11 @@ class TeacherProfilePilotController extends Controller
                 if (count($new) !== (int) $request->hasFile('gallery_file')) {
                     throw ValidationException::withMessages(['photos' => 'Refresh your profile and try adding the photo again.']);
                 }
+                if (isset($data['photos']['cover']) && ! in_array($data['photos']['cover'], $ids, true)) {
+                    throw ValidationException::withMessages(['photos' => 'Choose a cover from your photos.']);
+                }
                 if ($new && count($ids) > self::MAX_GALLERY_PHOTOS) {
-                    throw ValidationException::withMessages(['photos' => 'Choose up to five gallery photos. Your profile photo has its own slot.']);
+                    throw ValidationException::withMessages(['photos' => 'Choose up to five gallery photos, including your cover. Your profile photo has its own slot.']);
                 }
                 if ($new) {
                     $paths[$new[0]] = $this->media->put($current->guid, $request->file('gallery_file'));

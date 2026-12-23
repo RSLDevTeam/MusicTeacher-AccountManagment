@@ -54,7 +54,7 @@ class TeacherProfilePilotTest extends TestCase
         $review = DB::table('teacher_profile_reviews')->value('id');
         $this->getJson(route('teacher-profile.review-photo', [$review, $id]))->assertForbidden();
         $invalid = $photos;
-        $invalid['cover'] = $id;
+        $invalid['cover'] = (string) Str::uuid();
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $invalid])
             ->assertJsonValidationErrors('photos');
         $invalid = $photos;
@@ -63,9 +63,15 @@ class TeacherProfilePilotTest extends TestCase
         }
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $invalid])
             ->assertJsonValidationErrors('photos.gallery');
+        $photos['cover'] = $id;
+        $photos['gallery'][0]['position'] = 23;
+        $this->postJson(route('teacher-profile.save'), $base + ['photos' => $photos])->assertOk();
+        $this->getJson(route('teacher-profile.edit'))->assertJsonPath('draft.photos.cover', $id)
+            ->assertJsonPath('draft.photos.gallery.0.position', 23);
         $photos['gallery'][0]['tags'] = ['Drums'];
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $photos])->assertUnprocessable();
         $photos['gallery'] = [];
+        $photos['cover'] = null;
         $this->postJson(route('teacher-profile.save'), $base + ['photos' => $photos])->assertOk();
         $this->get(route('teacher-profile.photo', [$id]))->assertNotFound();
 

@@ -248,6 +248,15 @@ class CognitoAuthenticationTest extends TestCase
         $this->assertAuthenticatedAs($user);
     }
 
+    public function test_forum_login_returns_to_the_requested_discussion(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $this->link(User::factory()->create());
+        $this->get(route('musicteacher.login', ['forum'=>'42']))->assertRedirect('/cognito/login');
+        $this->completeLogin()->assertRedirect('http://localhost:3000/forums/42');
+    }
+
     public function test_musicteacher_sign_in_returns_administrators_to_the_frontend_home(): void
     {
         $this->withConfirmedCognitoSetup();
@@ -263,6 +272,7 @@ class CognitoAuthenticationTest extends TestCase
             'canViewAdministration' => true,
             'csrfToken' => session()->token(),
             'teacherProfile' => null,
+            'forumImpact' => ['reaction' => 0, 'comment' => 0, 'first'=>0,'useful'=>0,'tried'=>0],
         ]);
     }
 
@@ -329,7 +339,7 @@ class CognitoAuthenticationTest extends TestCase
         $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
         $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
         $this->getJson(route('musicteacher.home'))->assertJsonPath('canViewAdministration', false);
-        $this->get(route('dashboard'))->assertForbidden();
+        $this->get(route('dashboard'))->assertRedirect('http://localhost:3000/rsl-awards/');
     }
 
     public function test_the_mapped_administrator_role_can_open_the_dashboard_after_login(): void
