@@ -58,6 +58,7 @@ class CognitoUserResolver implements UserResolver
             }
 
             if (! $user->exists) {
+                $user->account_type = 'undecided';
                 $user->password = Str::random(80);
             }
 

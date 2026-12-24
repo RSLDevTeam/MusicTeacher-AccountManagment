@@ -20,19 +20,34 @@ class ForumController extends Controller
 {
     private function teacher(?User $user): bool
     {
-        return $user && ($user->can('view-dashboard') || $user->hasRole('teacher') ||
-            DB::table('imported_teacher_profiles')->where('user_id', $user->id)->exists());
+        return $user && ($user->can('view-dashboard') || ($user->account_type !== 'community' && ($user->hasRole('teacher') ||
+            DB::table('imported_teacher_profiles')->where('user_id', $user->id)
+                ->where(fn ($q) => $q->whereNotNull('wordpress_user_id')->orWhereIn('id',
+                    DB::table('teacher_profile_reviews')->select('profile_id')->where('status', 'approved')))->exists())));
     }
 
-    public function image(Request $request, int $id, int $index)
+    public function avatar(Request $request, int $id)
     {
-        $viewer = $request->routeIs('forum.image') ? $request->user() : null;
+        return $this->image($request, $id, null);
+    }
+
+    public function image(Request $request, int $id, ?int $index)
+    {
+        $viewer = $request->routeIs('forum.image', 'forum.avatar') ? $request->user() : null;
         $post = DB::table('forum_posts')->find($id);
         abort_unless($post, 404);
         if (! ($post->status === 'pending' && $viewer?->can('view-dashboard'))) {
             $visible = $this->posts($this->teacher($viewer), $viewer?->id, $viewer !== null);
             abort_unless((clone $visible)->where('id', $id)->exists() &&
                 (! $post->topic_id || $visible->where('id', $post->topic_id)->exists()), 404);
+        }
+        if ($index === null) {
+            $path = DB::table('admin_profiles as a')->join('users as u', 'u.id', '=', 'a.user_id')
+                ->where('a.user_id', $post->user_id)->where('u.account_type', 'community')
+                ->whereNotIn('a.user_id', User::administratorIds())->value('a.photo');
+            abort_unless($path && Storage::disk('local')->exists($path), 404);
+
+            return Storage::disk('local')->response($path, null, ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
         }
         $image = json_decode($post->images ?? '[]', true)[$index] ?? null;
         abort_unless($image, 404);
@@ -164,7 +179,7 @@ class ForumController extends Controller
             // Only link claimed, visible teachers. The website reads photos and details from its public directory.
             $directory = DB::table('imported_teacher_profiles')
                 ->whereIn('user_id', $rows->pluck('user_id')->filter()->unique())
-                ->whereNotIn('user_id', User::administratorIds())->whereNotNull('linked_at')->where('draft->visibility', 'show')
+                ->whereNotIn('user_id', User::administratorIds())->whereNotNull('linked_at')->whereNotNull('wordpress_user_id')->where('draft->visibility', 'show')
                 ->pluck('slug', 'user_id')->all();
             $profiles = ForumDiscovery::profiles($publicTopics, $publicReplies, $rows->pluck('user_id')->filter()->unique()->all());
             $legacyProfiles = ForumDiscovery::profiles($publicTopics, $publicReplies, $rows->whereNull('user_id')->pluck('wp_author')->filter()->unique()->all(), true);
@@ -173,7 +188,7 @@ class ForumController extends Controller
         $matches = $match?->whereIn('topic_id', $rows->pluck('id'))->orderBy('id')->get(['topic_id', 'id', 'body'])->groupBy('topic_id');
         $mine = $uid ? $actions->whereIn('post_id', $rows->pluck('id'))->get()->groupBy('post_id') : collect();
         $useful = DB::table('forum_actions')->where('kind', 'useful')->whereIn('post_id', $rows->pluck('id'))->pluck('post_id');
-        $reactors = $viewer ? DB::table('forum_actions as a')->join('users as u', 'u.id', '=', 'a.user_id')->whereIn('a.post_id', $rows->pluck('id'))->where('a.kind', 'like')->get(['a.post_id', 'a.user_id', 'a.reaction', 'u.name']) : collect();
+        $reactors = $viewer ? DB::table('forum_actions as a')->join('users as u', 'u.id', '=', 'a.user_id')->whereIn('a.post_id', $rows->pluck('id'))->where('a.kind', 'like')->get(['a.post_id', 'a.user_id', 'a.reaction', 'u.name', 'u.account_type']) : collect();
         $participants = $rows->pluck('user_id')->merge($reactors->pluck('user_id'))->filter()->unique();
         $admins = User::administratorIds()->whereIn('users.id', $participants)->pluck('users.id')->flip();
         $scores = array_map([ForumImpact::class, 'xp'], ForumImpact::forUsers($participants->diff($admins->keys())->all()));
@@ -183,7 +198,11 @@ class ForumController extends Controller
         $originals = $view === 'review' ? DB::table('forum_posts')
             ->whereIn('id', $rows->pluck('topic_id')->filter()->unique())
             ->get(['id', 'title', 'body', 'author'])->keyBy('id') : collect();
-        $data = $rows->map(function ($post) use ($originals, $admins, $mentioned, $directory, $profiles, $legacyProfiles, $archiveScores, $groups, $dashboard, $labels, $scores, $useful, $matches, $mine, $uid, $thread, $view, $request) {
+        $members = DB::table('admin_profiles as a')->join('users as u', 'u.id', '=', 'a.user_id')
+            ->whereIn('a.user_id', $participants->diff($admins->keys()))->where('u.account_type', 'community')
+            ->whereNotNull('a.photo')->pluck('a.handle', 'a.user_id');
+        $community = DB::table('users')->whereIn('id', $participants)->where('account_type', 'community')->pluck('id')->flip();
+        $data = $rows->map(function ($post) use ($community, $members, $originals, $admins, $mentioned, $directory, $profiles, $legacyProfiles, $archiveScores, $groups, $dashboard, $labels, $scores, $useful, $matches, $mine, $uid, $thread, $view, $request) {
             $slug = ForumDiscovery::link($post)['slug'];
             $reviewData = $view === 'review' ? [
                 'original' => $originals->get($post->topic_id),
@@ -217,6 +236,7 @@ class ForumController extends Controller
                     $reaction = $kind;
                 } else {
                     $people[$kind][] = [
+                        ...($person->account_type === 'community' ? ['community' => true] : []),
                         'name' => $person->name, 'xp' => $scores[$person->user_id] ?? 0,
                         ...($admins->has($person->user_id) ? ['teamTitle' => User::teamTitle($person->user_id)] : []),
                     ];
@@ -225,6 +245,8 @@ class ForumController extends Controller
 
             return [
                 ...$reviewData,
+                'memberHandle' => $members->get($post->user_id),
+                'community' => $community->has($post->user_id),
                 'pending' => $post->status === 'pending' || $revision, 'revision' => $revision, 'membersOnly' => (bool) $post->members_only,
                 'mentions' => $hit ? [] : ForumMentions::present($post->mentions ?? null, $mentioned),
                 'directorySlug' => $directory[$post->user_id] ?? null,
@@ -376,6 +398,12 @@ class ForumController extends Controller
         abort_if(! $post && $action !== 'start', 404);
         $root = $post?->topic_id ? $this->posts($dashboard, $viewer->id, true)->find($post->topic_id) : $post;
         abort_if($post && ! $root, 404);
+        if (in_array($action, ['start', 'reply'], true) && ! $viewer->can('view-dashboard')
+            && $viewer->platformType(DB::table('imported_teacher_profiles')->where('user_id', $viewer->id)->exists()) === 'community') {
+            $identity = AdminProfileController::summary($viewer->id);
+            abort_unless($viewer->hasCommunityName() && $identity['handle'] && $identity['hasPhoto'], 422,
+                'Add your full name, profile photo and handle before posting.');
+        }
         $flagged = $post && ($post->status === 'rejected' || ($post->user_id === $viewer->id && $post->flag_reasons));
         abort_if(($flagged || $root?->status === 'rejected') && ! in_array($action, ['edit', 'delete']), 422);
         if (in_array($action, ['edit', 'delete'])) {

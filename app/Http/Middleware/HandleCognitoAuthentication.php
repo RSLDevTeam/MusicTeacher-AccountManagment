@@ -37,18 +37,32 @@ class HandleCognitoAuthentication
         if ($request->routeIs($prefix.'callback') && $response instanceof RedirectResponse) {
             $user = $request->user($request->session()->get('cognito.authenticated.guard'));
 
+            $proof = $request->session()->get('cognito.authenticated');
+            if ($user instanceof User && isset($proof['subject'], $proof['issuer'])) {
+                DB::table('cognito_identities')->where(['user_id' => $user->id, 'issuer' => $proof['issuer'], 'subject' => $proof['subject']])
+                    ->update(['last_login_at' => now()]);
+            }
+
             $workspace = $response->getTargetUrl() === '/rsl-awards/';
             $destination = config('cognito.frontend_home');
             $forum = $workspace ? $request->session()->pull('musicteacher.forum') : null;
 
+            $signup = $request->session()->pull('musicteacher.signup');
+
             // Only intercept sign-in. Leaving the guide must never bounce the teacher back.
-            if ($destination && $user instanceof User && ! Gate::forUser($user)->allows('view-dashboard')
+            if ($destination && $user instanceof User && $user->account_type !== 'community' && ! Gate::forUser($user)->allows('view-dashboard')
                 && DB::table('teacher_profile_reviews as r')
                     ->join('imported_teacher_profiles as p', 'p.id', '=', 'r.profile_id')
                     ->where('p.user_id', $user->id)->latest('r.id')->value('r.status') === 'changes_requested') {
                 $response->setTargetUrl(rtrim($destination, '/').'/profile-check'.($forum ? '?forum='.rawurlencode($forum) : ''));
             } elseif ($user instanceof User && $workspace && $destination) {
-                if ($forum) {
+                if ($signup && ! $forum && ! $user->can('view-dashboard')
+                    && ! DB::table('imported_teacher_profiles')->where('user_id', $user->id)->exists()) {
+                    $destination = rtrim($destination, '/').'/onboarding?type=teacher';
+                } elseif ($forum && $user->account_type === 'undecided' && ! $user->can('view-dashboard')
+                    && ! DB::table('imported_teacher_profiles')->where('user_id', $user->id)->exists()) {
+                    $destination = rtrim($destination, '/').'/onboarding?forum='.rawurlencode($forum);
+                } elseif ($forum) {
                     $destination = Str::beforeLast(rtrim($destination, '/'), '/rsl-awards').'/forums'.match ($forum) {
                         'compose' => '?compose=1',
                         'singing-compose' => '/singing?compose=1',
@@ -59,7 +73,7 @@ class HandleCognitoAuthentication
                 $response->setTargetUrl($destination);
             } elseif ($user instanceof User && Gate::forUser($user)->allows('view-dashboard')) {
                 $response->setTargetUrl(route('dashboard'));
-            } elseif ($user instanceof User && $user->hasRole('teacher')) {
+            } elseif ($user instanceof User && $user->account_type !== 'community' && $user->hasRole('teacher')) {
                 $destination = config('cognito.frontend_teacher_profile');
 
                 abort_unless(

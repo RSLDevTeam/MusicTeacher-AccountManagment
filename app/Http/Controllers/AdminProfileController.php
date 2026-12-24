@@ -22,21 +22,32 @@ class AdminProfileController extends Controller
         ];
     }
 
-    public function save(Request $request)
+    public static function identityRules(int $id): array
     {
-        $id = $request->user()->id;
-        $image = ['sometimes', 'image', 'mimes:jpeg,png,webp', 'max:3072', 'dimensions:max_width=6000,max_height=6000'];
-        $data = $request->validate([
+        return [
             'handle' => ['required', 'string', 'min:3', 'max:30', 'regex:/^[a-z]+(-[a-z]+)*$/D',
                 'not_regex:/(^|-)(admin|administrator|staff|support|official|moderator|founder|security|musicteacher|rslawards|root|system|helpdesk|sex|xxx)(-|$)|fuck|porn|sexual/',
                 Rule::unique('admin_profiles')->ignore($id, 'user_id'),
                 Rule::unique('imported_teacher_profiles', 'slug')->where(fn ($q) => $q->where(fn ($q) => $q->whereNull('user_id')->orWhere('user_id', '!=', $id)))],
-            'photo' => $image, 'cover' => $image,
+            'photo' => ['image', 'mimes:jpeg,png,webp', 'max:3072', 'dimensions:max_width=6000,max_height=6000'],
+        ];
+    }
+
+    public function save(Request $request)
+    {
+        return $this->saveIdentity($request, true);
+    }
+
+    public function saveIdentity(Request $request, bool $admin = false)
+    {
+        $id = $request->user()->id;
+        $data = $request->validate(self::identityRules($id) + [
+            'cover' => ! $admin ? ['prohibited'] : ['sometimes', 'image', 'mimes:jpeg,png,webp', 'max:3072', 'dimensions:max_width=6000,max_height=6000'],
         ]);
         $paths = [];
         $previous = DB::table('admin_profiles')->where('user_id', $id)->first();
         try {
-            foreach (['photo', 'cover'] as $field) {
+            foreach ($admin ? ['photo', 'cover'] : ['photo'] as $field) {
                 if ($request->hasFile($field)) {
                     $path = $request->file($field)->store("admin-profiles/$id", 'local');
                     abort_unless($path, 503);
@@ -54,7 +65,12 @@ class AdminProfileController extends Controller
             }
         }
 
-        return response()->json(self::summary($id))->header('Cache-Control', 'private, no-store');
+        $summary = self::summary($id);
+        if (! $admin) {
+            unset($summary['title'], $summary['hasCover']);
+        }
+
+        return response()->json($summary)->header('Cache-Control', 'private, no-store');
     }
 
     public function image(Request $request, string $field)

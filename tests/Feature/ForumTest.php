@@ -15,6 +15,25 @@ class ForumTest extends TestCase
 {
     use RefreshDatabase;
 
+    private function member(): User
+    {
+        $member = User::factory()->create(['name' => 'Alex Jones', 'account_type' => 'community']);
+        DB::table('admin_profiles')->insert(['user_id' => $member->id, 'handle' => 'alex-jones', 'photo' => 'photo.jpg']);
+
+        return $member;
+    }
+
+    public function test_community_identity_is_required_for_new_contributions(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        $user = User::factory()->create(['account_type' => 'community']);
+        $this->actingAsCognito($user);
+        $topic = $this->topic();
+        $this->postJson('/api/v1/forum', ['action' => 'reply', 'post' => $topic, 'body' => 'A reply'])->assertUnprocessable();
+        $this->postJson('/api/v1/forum', ['action' => 'start', 'tags' => ['Piano'], 'title' => 'A question', 'body' => 'How?'])->assertUnprocessable();
+        $this->postJson('/api/v1/forum', ['action' => 'save', 'post' => $topic, 'enabled' => true])->assertOk();
+    }
+
     private function topic(string $status = 'published', ?int $user = null): int
     {
         return DB::table('forum_posts')->insertGetId([
@@ -96,7 +115,7 @@ class ForumTest extends TestCase
     public function test_mentions_respect_participation_moderation_and_renames(): void
     {
         $this->withConfirmedCognitoSetup();
-        $author = User::factory()->create();
+        $author = $this->member();
         $admin = User::factory()->create();
         $admin->assignRole(Role::findOrCreate('administrator', 'web'));
         $teachers = User::factory()->count(3)->create();
@@ -165,7 +184,7 @@ class ForumTest extends TestCase
     {
         $this->withConfirmedCognitoSetup();
         Storage::fake('local');
-        $author = User::factory()->create();
+        $author = $this->member();
         $author->assignRole(Role::findOrCreate('teacher', 'web'));
         $file = UploadedFile::fake()->createWithContent('lesson.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a++sAAAAASUVORK5CYII='));
         $id = $this->actingAsCognito($author)->postJson('/api/v1/forum', [
@@ -186,7 +205,7 @@ class ForumTest extends TestCase
     public function test_review_reply_search_and_rewards(): void
     {
         $this->withConfirmedCognitoSetup();
-        $teacher = User::factory()->create();
+        $teacher = $this->member();
         $asker = User::factory()->create();
         $admin = User::factory()->create();
         $admin->assignRole(Role::findOrCreate('administrator', 'web'));
@@ -247,7 +266,7 @@ class ForumTest extends TestCase
     public function test_custom_tags_follow_post_visibility_and_filtering(): void
     {
         $this->withConfirmedCognitoSetup();
-        $this->actingAsCognito(User::factory()->create());
+        $this->actingAsCognito($this->member());
         $payload = ['action' => 'start', 'title' => 'Best scales to start with', 'body' => 'What works?', 'tags' => ['Piano', 'ear   training', 'EAR TRAINING']];
         $id = $this->postJson('/api/v1/forum', $payload)->assertCreated()->json('id');
         $this->getJson('/api/v1/public-forum')->assertJsonMissingPath('categories.Ear training');
@@ -352,13 +371,13 @@ class ForumTest extends TestCase
     public function test_members_only_posts_stay_off_forum_and_replies_inherit_access(): void
     {
         $this->withConfirmedCognitoSetup();
-        $member = User::factory()->create();
+        $member = $this->member();
         $payload = ['action' => 'start', 'tags' => ['Piano'], 'title' => 'Member question', 'body' => 'Try this', 'audience' => 'dashboard'];
         $this->actingAsCognito($member)->postJson('/api/v1/forum', $payload)->assertUnprocessable();
         $id = $this->postJson('/api/v1/forum', $payload + ['dashboard' => 1])->assertCreated()->json('id');
         DB::table('forum_posts')->where('id', $id)->update(['status' => 'published']);
         $this->getJson('/api/v1/public-forum?dashboard=1&topic='.$id)->assertNotFound();
-        $this->actingAsCognito(User::factory()->create())->getJson('/api/v1/forum?topic='.$id)->assertNotFound();
+        $this->actingAsCognito($member)->getJson('/api/v1/forum?topic='.$id)->assertNotFound();
         $this->getJson('/api/v1/forum?dashboard=1&topic='.$id)->assertOk()->assertJsonPath('posts.0.membersOnly', true);
         $reply = $this->postJson('/api/v1/forum', ['action' => 'reply', 'post' => $id, 'body' => 'Also this'])->assertCreated()->json('id');
         $this->assertDatabaseHas('forum_posts', ['id' => $reply, 'private' => true, 'members_only' => true]);
@@ -367,7 +386,7 @@ class ForumTest extends TestCase
     public function test_comment_edits_keep_the_approved_reply_public_until_review(): void
     {
         $this->withConfirmedCognitoSetup();
-        $author = User::factory()->create();
+        $author = $this->member();
         $reader = User::factory()->create();
         $admin = User::factory()->create();
         $admin->assignRole(Role::findOrCreate('administrator', 'web'));
@@ -454,7 +473,7 @@ class ForumTest extends TestCase
     public function test_deleting_one_comment_keeps_its_follow_ups(): void
     {
         $this->withConfirmedCognitoSetup();
-        $author = User::factory()->create();
+        $author = $this->member();
         $root = $this->topic();
         $comment = $this->topic('published', $author->id);
         $child = $this->topic();

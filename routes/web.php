@@ -34,6 +34,7 @@ Route::post('logout', [AuthenticationController::class, 'logout'])->block(120, 1
 Route::get('auth/musicteacher', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
     $request->session()->put('url.intended', '/rsl-awards/');
+    $request->session()->put('musicteacher.signup', $request->query('intent') === 'teacher');
     $forum = $request->query('forum');
     $request->session()->put('musicteacher.forum', is_string($forum) && preg_match('/^(index|compose|singing-compose|[1-9][0-9]{0,14})$/D', $forum) ? $forum : null);
 
@@ -53,11 +54,48 @@ Route::get('api/v1/home', function (Request $request): Response {
     abort_unless(config('cognito.frontend_home'), 404);
 
     $admin = $request->user()->can('view-dashboard');
-    $profile = $admin ? null : DB::table('imported_teacher_profiles')
+    $profile = $admin || $request->user()->account_type === 'community' ? null : DB::table('imported_teacher_profiles')
         ->where('user_id', $request->user()->id)
-        ->first(['guid', 'wordpress_user_id', 'slug']);
+        ->first(['id', 'guid', 'wordpress_user_id', 'slug']);
+
+    $setup = [];
+    if (! $admin) {
+        $user = $request->user();
+        $type = $user->platformType((bool) $profile);
+        $setup['accountType'] = $type;
+        if ($user->onboarding_drafts && ! $profile) {
+            $setup['onboardingDrafts'] = collect($user->onboarding_drafts)->map(function ($draft) {
+                $draft['hasPhoto'] = isset($draft['photo']);
+                unset($draft['photo']);
+                return $draft;
+            });
+        }
+        if (! $profile) {
+            $identity = AdminProfileController::summary($user->id);
+            $setup['memberProfile'] = ['handle' => $identity['handle'], 'hasPhoto' => $identity['hasPhoto'], 'hasName' => $user->hasCommunityName()];
+            if (in_array($user->account_type, ['teacher', 'school'], true)) {
+                $setup['chooseType'] = true;
+                $setup['suggestion'] = $type;
+            } elseif ($user->account_type === 'undecided' || ($user->account_type === null && $user->hasRole('teacher'))) {
+                $setup['requiresChoice'] = true;
+                $roles = DB::table('cognito_identities')->where('user_id', $user->id)->pluck('last_roles')
+                    ->flatMap(fn ($claim) => json_decode($claim ?? '[]', true))->map(fn ($role) => strtolower($role));
+                $setup['chooseType'] = true;
+                $setup['suggestion'] = $user->hasRole('teacher') || $roles->contains('instructor')
+                    ? 'teacher' : ($roles->isNotEmpty() ? 'community' : null);
+            }
+        } elseif ($profile->wordpress_user_id === null) {
+            $setup['needsEssentials'] = ! DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)
+                ->whereIn('status', ['approved', 'pending', 'changes_requested'])->exists();
+        }
+    }
+
+    if ($profile) {
+        unset($profile->id);
+    }
 
     return response()->json([
+        ...$setup,
         'name' => $request->user()->name,
         'canViewAdministration' => $admin,
         ...($admin ? ['work' => \App\Services\AdminWork::waiting(), 'adminProfile' => AdminProfileController::summary($request->user()->id)] : []),
@@ -90,6 +128,9 @@ Route::post('api/v1/admin-users/view-as', function (Request $request): Response 
     return response()->json(['ok' => true])->header('Cache-Control', 'private, no-store');
 })->middleware(['auth', 'cognito', 'verified', 'can:view-dashboard', 'throttle:60,1'])->block(10, 5);
 
+Route::match(['get', 'post'], 'api/v1/admin-users/credentials', [\App\Http\Controllers\AdminUsersController::class, 'credentials'])
+    ->middleware(['auth', 'cognito', 'verified', ViewTeacher::class, 'can:view-dashboard', 'throttle:30,1'])->block(10, 5);
+
 Route::post('api/v1/admin-users/roles', [\App\Http\Controllers\AdminUsersController::class, 'saveRoles'])
     ->middleware(['auth', 'cognito', 'verified', ViewTeacher::class, 'can:view-dashboard', 'throttle:30,1'])->block(10, 5);
 
@@ -109,6 +150,11 @@ Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('
 });
 
 Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('api/v1')->controller(TeacherProfilePilotController::class)->group(function () {
+    Route::post('onboarding/draft', 'saveOnboardingDraft')->middleware('throttle:90,1,onboarding-draft:')->block(30, 5);
+    Route::get('onboarding/photo/{type}', 'onboardingPhoto')->whereIn('type', ['teacher', 'school', 'community']);
+    Route::post('onboarding/type', 'chooseType')->middleware('throttle:12,1')->block(30, 5);
+    Route::post('onboarding', 'setup')->middleware('throttle:12,1')->block(30, 5);
+    Route::get('member-photo', fn (Request $request) => app(AdminProfileController::class)->image($request, 'photo'));
     Route::get('teacher-profile', 'edit')->name('teacher-profile.edit');
     Route::post('teacher-profile', 'save')->name('teacher-profile.save');
     Route::get('teacher-profile/photo/{image?}', 'photo')->whereUuid('image')->name('teacher-profile.photo');
@@ -117,6 +163,7 @@ Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('
         ->whereIn('queue', ['profiles', 'comments'])->middleware('can:view-dashboard');
 
     Route::middleware('can:view-dashboard')->prefix('teacher-profile-reviews')->group(function () {
+        Route::post('remove', 'removeFromSearch')->middleware('throttle:30,1');
         Route::get('/', 'queue')->name('teacher-profile.reviews');
         Route::get('{review}/photo/{image?}', 'reviewPhoto')->whereUuid('image')->whereNumber('review')->name('teacher-profile.review-photo');
         Route::post('{review}', 'decide')->whereNumber('review')->name('teacher-profile.decide');
@@ -130,11 +177,13 @@ Route::inertia('dashboard', 'dashboard')
 require __DIR__.'/settings.php';
 
 Route::prefix('api/v1')->controller(\App\Http\Controllers\ForumController::class)->group(function () {
+    Route::get('public-forum/avatar/{id}', 'avatar')->whereNumber('id');
     Route::get('public-forum/image/{id}/{index}', 'image')->whereNumber(['id','index']);
     Route::get('public-forum', 'index');
     Route::get('public-forum/sitemap', 'sitemap');
     Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->group(function () {
         Route::get('insights/forum', \App\Http\Controllers\ForumInsightsController::class)->middleware('can:view-dashboard');
+        Route::get('forum/avatar/{id}', 'avatar')->whereNumber('id')->name('forum.avatar');
         Route::get('forum/image/{id}/{index}', 'image')->whereNumber(['id','index'])->name('forum.image');
         Route::get('forum/mentions', 'mentions')->middleware('throttle:60,1');
         Route::get('forum', 'index')->name('forum.member');
@@ -156,5 +205,7 @@ Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('
     ->controller(\App\Http\Controllers\FeedbackController::class)->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'store')->middleware('throttle:15,1');
+        Route::get('avatar/{id}', 'avatar')->whereNumber('id');
+        Route::post('review', 'review')->middleware('throttle:30,1');
         Route::post('status', 'status')->middleware(['can:view-dashboard', 'throttle:30,1']);
     });

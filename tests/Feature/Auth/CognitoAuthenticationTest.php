@@ -283,6 +283,27 @@ class CognitoAuthenticationTest extends TestCase
         $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
     }
 
+    public function test_teacher_registration_intent_survives_sign_in(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $this->get(route('musicteacher.login', ['intent' => 'teacher']))->assertRedirect('/cognito/login');
+        $this->completeLogin(['custom:user_role' => 'instructor'])
+            ->assertRedirect('http://localhost:3000/rsl-awards/onboarding?type=teacher');
+        $this->getJson(route('musicteacher.home'))->assertJsonPath('chooseType', true)
+            ->assertJsonPath('suggestion', 'teacher')->assertJsonPath('accountType', 'community');
+        $this->assertDatabaseCount('imported_teacher_profiles', 0);
+    }
+
+    public function test_new_forum_member_must_choose_a_type_before_returning_to_the_thread(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $this->get(route('musicteacher.login', ['forum' => '42']));
+        $this->completeLogin(['custom:user_role' => 'parent'])->assertRedirect('http://localhost:3000/rsl-awards/onboarding?forum=42');
+        $this->getJson(route('musicteacher.home'))->assertJsonPath('requiresChoice', true);
+    }
+
     public function test_forum_login_returns_to_the_requested_discussion(): void
     {
         $this->withConfirmedCognitoSetup();
@@ -303,13 +324,14 @@ class CognitoAuthenticationTest extends TestCase
         $this->get(route('musicteacher.login'))->assertRedirect('/cognito/login');
         $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
         config(['app.founder_id' => null]);
+        $this->assertNotNull(DB::table('cognito_identities')->where('user_id', $user->id)->value('last_login_at'));
         $this->getJson(route('musicteacher.home'))->assertExactJson([
             'name' => $user->fresh()->name,
             'canViewAdministration' => true,
             'csrfToken' => session()->token(),
             'teacherProfile' => null,
             'forumImpact' => null,
-            'work' => ['profiles' => false, 'comments' => false, 'support' => false],
+            'work' => ['profiles' => false, 'comments' => false, 'support' => false, 'features' => false],
             'adminProfile' => ['handle' => null, 'hasPhoto' => false, 'hasCover' => false, 'title' => 'MusicTeacher.com team'],
         ]);
     }
@@ -334,7 +356,7 @@ class CognitoAuthenticationTest extends TestCase
         $this->get(route('musicteacher.login'));
         $this->completeLogin()->assertRedirect('http://localhost:3000/rsl-awards/');
         $userId = auth()->id();
-        $this->getJson(route('musicteacher.home'))->assertJsonPath('teacherProfile.guid', $guid);
+        $this->getJson(route('musicteacher.home'))->assertJsonPath('teacherProfile.guid', $guid)->assertJsonMissingPath('chooseType');
 
         $resolver = app(UserResolver::class);
         $claims = [

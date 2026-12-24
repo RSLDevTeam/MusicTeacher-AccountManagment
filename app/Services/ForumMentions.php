@@ -13,7 +13,7 @@ class ForumMentions
     private static function visible(): Builder
     {
         return DB::table('imported_teacher_profiles as p')->join('users as u', 'u.id', '=', 'p.user_id')
-            ->whereNotIn('p.user_id', User::administratorIds())->whereNotNull('p.linked_at')->where('p.draft->visibility', 'show');
+            ->whereNotIn('p.user_id', User::administratorIds())->whereNotNull('p.linked_at')->whereNotNull('p.wordpress_user_id')->where('p.draft->visibility', 'show');
     }
 
     public static function eligible(User $viewer, ?int $topic): Builder

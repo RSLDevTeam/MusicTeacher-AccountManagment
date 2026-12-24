@@ -18,8 +18,10 @@ class FeedbackTest extends TestCase
         $this->withConfirmedCognitoSetup();
         $this->getJson(self::URL)->assertUnauthorized();
         $owner = User::factory()->create();
-        $this->actingAsCognito($owner)->getJson(self::URL.'?status=accepted')->assertJsonCount(5, 'items')
-            ->assertJsonPath('items.0.planned_year', 2027)->assertJsonPath('items.0.version', null);
+        $this->actingAsCognito($owner)->getJson(self::URL.'?status=accepted')->assertJsonCount(6, 'items')
+            ->assertJsonPath('items.0.id', 6)->assertJsonPath('items.0.staff', 1)
+            ->assertJsonPath('items.0.title', 'Music school profile management')
+            ->assertJsonPath('items.0.planned_year', null)->assertJsonPath('items.1.planned_year', 2027)->assertJsonPath('items.0.version', null);
         $this->postJson(self::URL, ['action' => 'create', 'title' => ' '])->assertUnprocessable();
         $id = $this->postJson(self::URL, [
             'action' => 'create', 'kind' => 'bug', 'title' => 'Clipped calendar', 'body' => 'On mobile',
@@ -28,7 +30,16 @@ class FeedbackTest extends TestCase
         $this->getJson(self::URL.'?kind=bug&q=mobile')->assertJsonCount(1, 'items')
             ->assertJsonPath('items.0.status', 'open')->assertJsonPath('items.0.staff', 0);
         $vote = ['action' => 'vote', 'item' => $id, 'voted' => true];
-        $this->postJson(self::URL, $vote)->assertOk();
+        $this->postJson(self::URL, $vote)->assertNotFound();
+        $review = ['target' => 'item', 'id' => $id, 'action' => 'approve', 'revision' => 1];
+        $this->postJson(self::URL.'/review', $review)->assertForbidden();
+        $this->actingAsCognito(User::factory()->create())->getJson(self::URL.'?item='.$id)->assertNotFound();
+        $this->getJson(self::URL.'?q=mobile')->assertJsonCount(0, 'items');
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
+        $this->actingAsCognito($admin)->getJson(self::URL.'?review=1')->assertJsonPath('pending.0.id', $id);
+        $this->postJson(self::URL.'/review', $review)->assertOk();
+        $this->actingAsCognito($owner)->postJson(self::URL, $vote)->assertOk();
         $this->postJson(self::URL, $vote)->assertOk();
         $this->actingAsCognito(User::factory()->create());
         $detail = self::URL.'?item='.$id;
@@ -39,6 +50,27 @@ class FeedbackTest extends TestCase
             ->assertJsonMissingPath('comments.0.user_id')->assertJsonMissingPath('item.user_id');
         $this->postJson(self::URL, ['voted' => false] + $vote)->assertOk();
         $this->getJson($detail)->assertJsonPath('item.votes', 1)->assertJsonPath('item.voted', 0);
+        $writer = auth()->user();
+        $writer->forceFill(['account_type' => 'community'])->save();
+        \Illuminate\Support\Facades\Storage::fake('local')->put('avatars/test.jpg', 'test');
+        \Illuminate\Support\Facades\DB::table('admin_profiles')->insert(['user_id' => $writer->id, 'handle' => 'sam', 'photo' => 'avatars/test.jpg']);
+        $commentId = $this->getJson($detail)->assertJsonPath('comments.0.handle', 'sam')->json('comments.0.id');
+        $avatar = self::URL.'/avatar/'.$commentId;
+        $this->get($avatar)->assertOk();
+        $this->actingAsCognito($owner)->getJson($detail)->assertJsonCount(0, 'comments')->assertJsonPath('item.comments', 0);
+        $this->get($avatar)->assertNotFound();
+        $comment = $this->actingAsCognito($admin)->getJson(self::URL.'?review=1')->json('pending.0');
+        $this->assertTrue(\App\Services\AdminWork::waiting()['comments']);
+        $this->getJson(self::URL.'?review=1&comments=1')->assertJsonPath('pending.0.author', $writer->name);
+        $target = ['id' => $comment['id'], 'target' => 'comment', 'revision' => 1];
+        $this->postJson(self::URL.'/review', $target + ['action' => 'reject', 'feedback' => 'Spam'])->assertOk();
+        $this->actingAsCognito($writer)->getJson($detail)->assertJsonPath('comments.0.feedback', 'Spam');
+        $this->postJson(self::URL.'/review', ['revision' => 2, 'action' => 'resubmit', 'body' => 'Updated'] + $target)->assertOk();
+        $this->actingAsCognito($admin)->postJson(self::URL.'/review', $target + ['action' => 'approve'])->assertConflict();
+        $this->postJson(self::URL.'/review', ['revision' => 3, 'action' => 'approve'] + $target)->assertOk();
+        $this->actingAsCognito($owner)->getJson($detail)->assertJsonPath('comments.0.author', $writer->name)
+            ->assertJsonPath('comments.0.body', 'Updated')->assertJsonMissingPath('comments.0.user_id');
+        $this->get($avatar)->assertOk();
     }
 
     public function test_admin_can_record_a_release_and_reopen_with_history(): void

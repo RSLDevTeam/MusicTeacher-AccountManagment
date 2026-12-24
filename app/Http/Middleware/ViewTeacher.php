@@ -21,7 +21,7 @@ final class ViewTeacher
     private static function teacher(int $id): ?User
     {
         $user = User::find($id);
-        if (! $user || ! $user->hasVerifiedEmail() || $user->can('view-dashboard')) {
+        if (! $user || $user->account_type === 'community' || ! $user->hasVerifiedEmail() || $user->can('view-dashboard')) {
             return null;
         }
 
@@ -59,7 +59,7 @@ final class ViewTeacher
         if ($write) {
             // A form from another tab, teacher or expired session must never run as the current user.
             abort_unless($nonce && hash_equals($view['nonce'], $nonce), 409, 'The active account has changed. Refresh the page.');
-            abort_unless($request->is('api/v1/teacher-profile', 'api/v1/forum', 'api/v1/support',
+            abort_unless($request->is('api/v1/onboarding', 'api/v1/teacher-profile', 'api/v1/forum', 'api/v1/support',
                 'api/v1/feedback', 'api/v1/account/name', 'api/v1/account/delete'), 403);
         } else {
             abort_unless($request->isMethod('GET') && $request->is(

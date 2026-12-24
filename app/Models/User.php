@@ -28,13 +28,25 @@ use Laravel\Fortify\TwoFactorAuthenticatable;
  * @property Carbon|null $updated_at
  */
 #[Fillable(['name', 'email', 'password'])]
-#[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
+#[Hidden(['onboarding_drafts', 'password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
 class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
 {
     use \Spatie\Permission\Traits\HasRoles;
 
     /** @use HasFactory<UserFactory> */
     public const ADMIN_ROLES = ['admin', 'administrator', 'super_admin'];
+
+    public function platformType(bool $listing): string
+    {
+        return in_array($this->account_type, ['teacher', 'school', 'community'], true)
+            ? $this->account_type : ($listing || $this->hasRole('teacher') ? 'teacher' : 'community');
+    }
+
+    public function hasCommunityName(): bool
+    {
+        return $this->name !== 'Cognito user' && ! str_contains($this->name, '@')
+            && preg_match('/\p{L}.*\s+.*\p{L}/u', trim($this->name));
+    }
 
     public static function teamTitle(int $id): string
     {
@@ -58,6 +70,7 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'onboarding_drafts' => 'array',
             'two_factor_confirmed_at' => 'datetime',
         ];
     }

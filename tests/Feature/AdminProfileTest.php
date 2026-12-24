@@ -15,6 +15,72 @@ class AdminProfileTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_commission_credentials_are_encrypted_and_admin_only(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
+        $teacher = User::factory()->create();
+        $url = '/api/v1/admin-users/credentials';
+        $fields = ['username' => 'example', 'password' => 'fixture-password'];
+        $data = ['user' => $teacher->id] + $fields;
+        $this->actingAsCognito($admin)->postJson($url, $data)->assertForbidden();
+        $teacher->assignRole(Role::findOrCreate('commission', 'web'));
+        $this->postJson($url, $data)->assertExactJson(['saved' => true]);
+        $this->assertStringNotContainsString('fixture-password', DB::table('community_credentials')->value('credentials'));
+        $this->getJson($url.'?user='.$teacher->id)->assertExactJson(['fields' => $fields]);
+        $this->actingAsCognito($teacher)->getJson($url.'?user='.$teacher->id)->assertForbidden();
+        $this->postJson($url, $data)->assertForbidden();
+    }
+
+    public function test_search_removal_creates_a_private_action_required_review(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
+        $teacher = User::factory()->create();
+        $guid = (string) Str::uuid();
+        $id = DB::table('imported_teacher_profiles')->insertGetId([
+            'wordpress_user_id' => 45, 'guid' => $guid, 'email' => $teacher->email,
+            'slug' => 'alex', 'user_id' => $teacher->id, 'draft' => '{"bio":"Keep this"}',
+        ]);
+        $url = '/api/v1/teacher-profile-reviews/remove';
+        $data = ['user' => $teacher->id, 'directoryId' => 45, 'profileGuid' => $guid];
+        $this->actingAsCognito($teacher)->postJson($url, $data)->assertForbidden();
+        $this->actingAsCognito($admin)->postJson($url, $data)->assertUnprocessable();
+        $data['feedback'] = 'Please update the photo';
+        $hold = $this->postJson($url, $data)->assertOk()->json('searchHold');
+        $this->postJson($url, $data)->assertConflict();
+        $this->assertDatabaseHas('teacher_profile_reviews', ['id' => $hold, 'profile_id' => $id, 'reviewer_id' => $admin->id]);
+        $this->actingAsCognito($teacher)->getJson('/api/v1/teacher-profile')->assertJsonPath('review.status', 'changes_requested')
+            ->assertJsonPath('review.feedback', $data['feedback'])->assertJsonPath('draft.bio', 'Keep this');
+    }
+
+    public function test_switching_account_types_preserves_the_listing_without_granting_administrator_access(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
+        $user = User::factory()->create();
+        $id = DB::table('imported_teacher_profiles')->insertGetId([
+            'guid' => (string) Str::uuid(), 'email' => $user->email, 'slug' => 'alex-piano',
+            'user_id' => $user->id, 'draft' => json_encode(['bio' => 'Keep this', 'visibility' => 'show']),
+        ]);
+        $this->actingAsCognito($admin);
+        $url = '/api/v1/admin-users/roles';
+        $data = ['user' => $user->id, 'roles' => ['commission']];
+        $this->postJson($url, $data + ['accountType' => 'school'])->assertJsonPath('accountType', 'school');
+        $this->actingAsCognito($user->fresh())->getJson('/api/v1/home')->assertJsonMissingPath('needsSchoolName')->assertJsonPath('accountType', 'school');
+        $this->actingAsCognito($admin)->postJson($url, $data + ['accountType' => 'community'])->assertJsonPath('canViewAs', false);
+        $this->actingAsCognito($user->fresh())->getJson('/api/v1/home')->assertJsonPath('teacherProfile', null)
+            ->assertJsonPath('accountType', 'community')->assertJsonPath('canViewAdministration', false);
+        $this->getJson('/api/v1/teacher-profile')->assertNotFound();
+        $draft = json_decode(DB::table('imported_teacher_profiles')->where('id', $id)->value('draft'), true);
+        $this->assertSame('Keep this', $draft['bio']);
+        $this->assertSame('hide', $draft['visibility']);
+    }
+
     public function test_view_as_scopes_reads_and_writes_without_changing_the_cognito_actor(): void
     {
         $this->withConfirmedCognitoSetup();
@@ -53,8 +119,10 @@ class AdminProfileTest extends TestCase
         $roles = '/api/v1/admin-users/roles';
         $this->postJson($roles, ['user' => $teacher->id, 'roles' => ['admin']])->assertUnprocessable();
         $this->postJson($roles, ['user' => $admin->id, 'roles' => []])->assertForbidden();
-        $this->postJson($roles, ['user' => $teacher->id, 'roles' => ['teacher', 'commission']])->assertOk();
-        $this->assertTrue($teacher->fresh()->hasAllRoles(['teacher', 'commission']));
+        $this->postJson($roles, ['user' => $teacher->id, 'accountType' => 'teacher', 'roles' => ['commission']])->assertOk();
+        $this->assertTrue($teacher->fresh()->hasRole('commission'));
+        $this->postJson($roles, ['user' => $teacher->id, 'accountType' => 'administrator', 'roles' => []])->assertUnprocessable();
+        $this->assertFalse($teacher->fresh()->can('view-dashboard'));
         $this->postJson($roles, ['user' => $teacher->id, 'roles' => []])->assertJsonPath('roles', []);
         $this->postJson($url, ['teacher' => $admin->id])->assertForbidden();
         $this->postJson($url, ['teacher' => $teacher->id])->assertOk();

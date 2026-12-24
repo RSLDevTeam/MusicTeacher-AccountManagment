@@ -7,6 +7,7 @@ use App\Services\TeacherProfileMedia;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
@@ -96,7 +97,7 @@ class TeacherProfilePilotController extends Controller
             ->first(['id', 'status', 'feedback']);
 
         return response()->json([
-            'draft' => collect($draft)->except(['photo', 'gallery_paths'])->all(),
+            'draft' => collect($draft)->except(['photo', 'gallery_paths', 'saved_school_name'])->all(),
             'review' => ($this->complete($draft) || $review?->status === 'changes_requested') ? $review : null,
             'hasPhoto' => isset($draft['photo']),
         ])->header('Cache-Control', 'private, no-store');
@@ -109,6 +110,12 @@ class TeacherProfilePilotController extends Controller
             $current = DB::table('imported_teacher_profiles')->lockForUpdate()->find($profile->id);
             abort_unless($current && (int) $current->user_id === $request->user()->id, 404);
             $previous = json_decode($current->draft ?? '{}', true);
+            $setup = $request->validate(['setup_action' => 'sometimes|in:draft,submit'])['setup_action'] ?? null;
+            if ($setup) {
+                abort_if($current->wordpress_user_id !== null || DB::table('teacher_profile_reviews')
+                    ->where('profile_id', $current->id)->whereIn('status', ['pending', 'approved', 'changes_requested'])->exists(),
+                    409, 'This listing has already been submitted. Refresh to see its status.');
+            }
             $guided = $request->has('review_id');
             if ($guided) {
                 $request->validate(['review_id' => ['required', 'integer', 'min:1']]);
@@ -130,7 +137,8 @@ class TeacherProfilePilotController extends Controller
                     throw ValidationException::withMessages(['photo_file' => 'Choose a replacement profile photo.']);
                 }
             }
-            $required = static fn (string $key) => filled($previous[$key] ?? null) ? 'required' : 'nullable';
+            $draftOnly = $setup === 'draft';
+            $required = static fn (string $key) => ! $draftOnly && filled($previous[$key] ?? null) ? 'required' : 'nullable';
             $input = $request->input('instruments');
             $instruments = is_string($input) ? array_unique(array_filter(array_map('trim', explode(',', $input)))) : [];
             if (count($instruments) > 1) {
@@ -138,7 +146,7 @@ class TeacherProfilePilotController extends Controller
             }
             $formats = $request->input('formats');
             $inPerson = is_array($formats) && collect($formats)->contains(fn ($format) => in_array($format, ['teacher_venue', 'student_home'], true));
-            $geo = $inPerson ? 'required' : 'nullable';
+            $geo = $inPerson && ! $draftOnly ? 'required' : 'nullable';
             $choiceRules = [];
             foreach (self::CHOICES as $key => $items) {
                 $keepSelection = in_array($key, ['levels_taught', 'class_sizes', 'lesson_frequency', 'payment_plans', 'payment_methods'], true)
@@ -153,12 +161,16 @@ class TeacherProfilePilotController extends Controller
             $data = $request->validate([
                 ...$choiceRules,
                 'cancellation_policy' => ['sometimes', 'nullable', 'string', 'max:10000'],
-                'bio' => [$required('bio'), 'string', 'min:2', 'max:10000'],
-                'youngest_age' => ['sometimes', 'nullable', 'integer', 'between:1,21'],
+                'setup_lengths' => [$draftOnly ? 'nullable' : 'exclude', 'array', 'list', 'max:5'],
+                'setup_lengths.*' => ['integer', 'distinct', Rule::in([15, 30, 45, 60, 90])],
+                'setup_exams' => [$draftOnly ? 'nullable' : 'exclude', 'boolean'],
+                'bio' => [$required('bio'), 'string', $draftOnly ? 'min:1' : 'min:2', 'max:10000'],
+                'exam_board_suggestion' => ['sometimes', 'nullable', 'string', 'max:120', 'not_regex:/[<>\r\n]/u'],
+                'youngest_age' => ['sometimes', isset($previous['youngest_age']) ? 'required' : 'nullable', 'integer', 'between:1,21'],
                 'instruments' => [$required('instruments'), 'string', 'max:2000', 'regex:/[^,\s]/u'],
                 'primary_instrument' => ['nullable', 'string', Rule::in($instruments)],
-                'terms_accepted' => ['accepted'],
-                'pilot_acknowledgement' => [isset($previous['pilot_acknowledgement']) ? 'sometimes' : 'required', 'accepted'],
+                'terms_accepted' => $setup === 'draft' ? ['exclude'] : ['accepted'],
+                'pilot_acknowledgement' => $setup === 'draft' ? ['exclude'] : [isset($previous['pilot_acknowledgement']) ? 'sometimes' : 'required', 'accepted'],
                 'formats' => [$required('formats'), 'array', 'list', 'max:3'],
                 'formats.*' => ['string', Rule::in(['teacher_venue', 'student_home', 'online']), 'distinct'],
                 'location' => [$geo, 'string', 'max:255'],
@@ -192,11 +204,18 @@ class TeacherProfilePilotController extends Controller
                     Rule::unique('imported_teacher_profiles', 'slug'), Rule::unique('admin_profiles', 'handle'),
                 ]]);
             }
-            $boards = $data['exam_boards'] ?? [];
-            if (count($boards) > 1 && in_array(self::CHOICES['exam_boards'][0], $boards, true)) {
+            $answers = array_replace($previous, $data);
+            $boards = $answers['exam_boards'] ?? [];
+            $suggested = filled($answers['exam_board_suggestion'] ?? null);
+            $started = ! empty($previous['exam_boards']) || filled($previous['exam_board_suggestion'] ?? null)
+                || ! empty($previous['setup_exams']);
+            if ($started && ! $boards && ! $suggested && ! ($draftOnly && ! empty($answers['setup_exams']))) {
+                throw ValidationException::withMessages(['exam_boards' => 'Choose an exam board, suggest another board or select No.']);
+            }
+            if (($suggested || count($boards) > 1) && in_array(self::CHOICES['exam_boards'][0], $boards, true)) {
                 throw ValidationException::withMessages(['exam_boards' => 'Choose exam boards or indicate that you do not teach grades.']);
             }
-            $this->validateText($data);
+            $this->validateText($data, $draftOnly);
             unset($data['photo_file'], $data['gallery_file']);
             if (isset($data['photos'])) {
                 $ids = array_column($data['photos']['gallery'], 'id');
@@ -221,14 +240,20 @@ class TeacherProfilePilotController extends Controller
             if (isset($data['currency'])) {
                 $data['currency'] = strtolower($data['currency']);
             }
-            $data['terms_accepted'] = true;
-            $data['pilot_acknowledgement'] = $previous['pilot_acknowledgement']
-                ?? ['version' => 'pilot-v1', 'accepted_at' => now()->toIso8601String()];
+            if ($setup !== 'draft') {
+                $data['terms_accepted'] = true;
+                $data['pilot_acknowledgement'] = $previous['pilot_acknowledgement']
+                    ?? ['version' => 'pilot-v1', 'accepted_at' => now()->toIso8601String()];
+            }
             $draft = array_replace($previous, $data);
+            if (! $draftOnly) {
+                unset($draft['setup_lengths'], $draft['setup_exams']);
+            }
             unset($draft['first_name'], $draft['last_name']);
-            if (! $inPerson && isset($data['formats'])) {
+            if (! $inPerson && array_key_exists('formats', $data)) {
                 unset($draft['location'], $draft['latitude'], $draft['longitude']);
             }
+            unset($draft['school_name'], $draft['saved_school_name']);
             $draft['account_name'] = $request->user()->name;
             if (! in_array($draft['primary_instrument'] ?? null, $instruments, true)) {
                 $draft['primary_instrument'] = null;
@@ -242,30 +267,242 @@ class TeacherProfilePilotController extends Controller
                 $draft['photo'] = $this->media->put($current->guid, $request->file('photo_file'));
             }
 
-            if ($guided && ! $this->complete($draft)) {
+            if (($guided || $setup === 'submit') && ! $this->complete($draft)) {
                 throw ValidationException::withMessages(['profile' => 'Complete your profile essentials in Edit profile.']);
             }
-            DB::table('imported_teacher_profiles')->where('id', $profile->id)
-                ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
-
-            // Keep snapshots immutable so a reviewer cannot approve a newer edit by mistake.
-            DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)->where('status', 'pending')
-                ->update(['status' => 'superseded', 'updated_at' => now()]);
-            if (! $this->complete($draft)) {
-                return 'incomplete';
-            }
-
-            DB::table('teacher_profile_reviews')->insert([
-                'profile_id' => $profile->id,
-                'snapshot' => json_encode($draft, JSON_THROW_ON_ERROR),
-                'status' => 'pending',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-            return 'pending';
+            return $this->storeDraft($profile->id, $draft, $setup === 'draft');
         });
 
         return response()->json(['status' => $status])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function storeDraft(int $profileId, array $draft, bool $draftOnly = false): string
+    {
+        DB::table('imported_teacher_profiles')->where('id', $profileId)
+            ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+
+        if ($draftOnly) {
+            return 'draft';
+        }
+
+        // Keep snapshots immutable so a reviewer cannot approve a newer edit by mistake.
+        DB::table('teacher_profile_reviews')->where('profile_id', $profileId)->where('status', 'pending')
+            ->update(['status' => 'superseded', 'updated_at' => now()]);
+        if (! $this->complete($draft)) {
+            return 'incomplete';
+        }
+
+        DB::table('teacher_profile_reviews')->insert([
+            'profile_id' => $profileId,
+            'snapshot' => json_encode($draft, JSON_THROW_ON_ERROR),
+            'status' => 'pending',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        return 'pending';
+    }
+
+    public function saveOnboardingDraft(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_if($user->can('view-dashboard'), 403);
+        $data = $request->validate([
+            'type' => ['required', 'in:teacher,school,community'],
+            'instruments' => ['nullable', 'string', 'max:2000'],
+            'full_name' => ['nullable', 'string', 'max:255'],
+            'handle' => ['nullable', 'string', 'max:30'],
+            'profile' => ['boolean'],
+            'photo' => AdminProfileController::identityRules($user->id)['photo'],
+        ]);
+
+        return DB::transaction(function () use ($data, $request, $user) {
+            $owner = \App\Models\User::lockForUpdate()->findOrFail($user->id);
+            $type = $data['type'];
+            $listing = DB::table('imported_teacher_profiles')->where('user_id', $owner->id)->first(['draft']);
+            if ($listing) {
+                abort_unless($type === 'community' && $owner->account_type === 'community', 409);
+            }
+            $drafts = $owner->onboarding_drafts ?? [];
+            $previous = $drafts[$type]['photo'] ?? null;
+            if ($request->hasFile('photo')) {
+                $data['photo'] = $request->file('photo')->store("onboarding/$owner->id", 'local');
+                abort_unless($data['photo'], 503);
+                if ($previous) {
+                    DB::afterCommit(fn () => Storage::disk('local')->delete($previous));
+                }
+            }
+            if (isset($data['profile'])) {
+                $data['profile'] = $request->boolean('profile');
+            }
+            $drafts[$type] = $data + ($drafts[$type] ?? []);
+            $owner->onboarding_drafts = $drafts;
+            $owner->save();
+            $user->setRawAttributes($owner->getAttributes(), true);
+
+            return response()->json(['saved' => true]);
+        });
+    }
+
+    public function onboardingPhoto(Request $request, string $type): HttpResponse
+    {
+        $path = $request->user()->onboarding_drafts[$type]['photo'] ?? null;
+        abort_unless($path && Storage::disk('local')->exists($path), 404);
+
+        return Storage::disk('local')->response($path, headers: ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function chooseType(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'type' => ['required', 'in:teacher,school,community'],
+            'from' => ['sometimes', 'in:teacher,school,community'],
+        ]);
+
+        return DB::transaction(function () use ($request, $data) {
+            $owner = \App\Models\User::lockForUpdate()->findOrFail($request->user()->id);
+            abort_if($owner->can('view-dashboard'), 403);
+            $listing = DB::table('imported_teacher_profiles')->where('user_id', $owner->id)->lockForUpdate()->first();
+            $personal = DB::table('admin_profiles')->where('user_id', $owner->id)->first();
+            $current = $owner->platformType((bool) $listing);
+            // A stale initial choice must not replace an established account.
+            abort_if(isset($data['from']) ? $data['from'] !== $current : ($listing || $personal),
+                409, 'Your profile has changed. Refresh to continue.');
+
+            $type = $data['type'];
+            $draft = json_decode($listing->draft ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            $hold = $listing->search_hold ?? null;
+            if ($listing && $type !== $current && $type === 'community') {
+                DB::table('teacher_profile_reviews')->where('profile_id', $listing->id)->where('status', 'pending')
+                    ->update(['status' => 'superseded', 'updated_at' => now()]);
+                $draft['visibility'] = 'hide';
+                // Imported listings also have a separate public search index.
+                if ($listing->wordpress_user_id && ! $hold) {
+                    $hold = DB::table('teacher_profile_reviews')->insertGetId([
+                        'profile_id' => $listing->id, 'snapshot' => json_encode($draft, JSON_THROW_ON_ERROR),
+                        'status' => 'superseded', 'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                }
+                DB::table('imported_teacher_profiles')->where('id', $listing->id)
+                    ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'search_hold' => $hold, 'updated_at' => now()]);
+            }
+            if ($type === 'community' && $current !== 'community') {
+                $source = $listing ? $draft : ($owner->onboarding_drafts[$current] ?? []);
+                $handle = $personal->handle ?? $listing->slug ?? $source['handle'] ?? null;
+                $photo = $source['photo'] ?? null;
+                // Copy the portrait so a later community edit cannot delete the listing photo.
+                if ($handle && !validator(['handle' => $handle], ['handle' => AdminProfileController::identityRules($owner->id)['handle']])->fails()) {
+                    $fields = ['handle' => $handle];
+                    $disk = Storage::disk('local');
+                    if (empty($personal->photo) && $photo && $disk->exists($photo)) {
+                        $path = "admin-profiles/$owner->id/".\Illuminate\Support\Str::uuid().'.'.pathinfo($photo, PATHINFO_EXTENSION);
+                        abort_unless($disk->copy($photo, $path), 503);
+                        $fields['photo'] = $path;
+                    }
+                    DB::table('admin_profiles')->updateOrInsert(['user_id' => $owner->id], $fields);
+                }
+            }
+            if (! $listing && $type !== 'community') {
+                $drafts = $owner->onboarding_drafts ?? [];
+                $other = $type === 'school' ? 'teacher' : 'school';
+                if (! isset($drafts[$type]) && isset($drafts[$other])) {
+                    $drafts[$type] = ['type' => $type] + $drafts[$other];
+                    unset($drafts[$other]);
+                    $owner->onboarding_drafts = $drafts;
+                }
+            }
+            $owner->account_type = $type;
+            $owner->save();
+            $request->user()->setRawAttributes($owner->getAttributes(), true);
+
+            $next = 'setup';
+            if ($type === 'community') {
+                $member = AdminProfileController::summary($owner->id);
+                if ($member['handle'] && $member['hasPhoto'] && $owner->hasCommunityName()) {
+                    $next = 'dashboard';
+                }
+            } elseif ($listing) {
+                $submitted = $listing->wordpress_user_id !== null || DB::table('teacher_profile_reviews')
+                    ->where('profile_id', $listing->id)->whereIn('status', ['approved', 'pending', 'changes_requested'])->exists();
+                $next = $submitted && $current !== 'community' ? 'dashboard' : 'listing';
+            }
+
+            return response()->json(['accountType' => $type, 'next' => $next] + ($type === 'community' && $hold
+                ? ['directoryId' => $listing->wordpress_user_id, 'searchHold' => $hold] : []));
+        });
+    }
+
+    public function setup(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_if($user->can('view-dashboard'), 403);
+        $data = $request->validate(AdminProfileController::identityRules($user->id) + [
+            'type' => ['required', 'in:teacher,school,community'],
+        ]);
+
+        return DB::transaction(function () use ($data, $request, $user) {
+            $owner = \App\Models\User::lockForUpdate()->findOrFail($user->id);
+            $profiles = DB::table('imported_teacher_profiles');
+            $listing = (clone $profiles)->where('user_id', $owner->id)->lockForUpdate()->first();
+            $type = $data['type'];
+            abort_if($listing && $owner->account_type !== 'community', 409, 'Your listing already exists.');
+            $personal = DB::table('admin_profiles')->where('user_id', $owner->id);
+            if ($request->has('full_name')) {
+                $name = $request->validate(['full_name' => ['required', 'string', 'max:255']])['full_name'];
+                $owner->name = trim($name);
+                abort_unless($owner->hasCommunityName(), 422, 'Enter your first and last name.');
+                [$owner->first_name, $owner->last_name] = preg_split('/\\s+/u', $owner->name, 2);
+                abort_if(max(mb_strlen($owner->first_name), mb_strlen($owner->last_name)) > 127, 422, 'Please shorten your name.');
+                $owner->has_local_name = true;
+            }
+            if ($type === 'community') {
+                if (! $personal->value('photo')) {
+                    $request->validate(['photo' => 'required']);
+                }
+                $result = app(AdminProfileController::class)->saveIdentity($request);
+            } else {
+                $draft = json_decode($listing->draft ?? '{}', true);
+                if ($request->has('instruments')) {
+                    $initial = $request->validate([
+                        'instruments' => ['required', 'string', 'max:2000', 'regex:/[^,\s]/u'],
+                    ]);
+                    if (! $listing) {
+                        $draft['instruments'] = $initial['instruments'];
+                    }
+                }
+                $guid = $listing->guid ?? (string) \Illuminate\Support\Str::uuid();
+                unset($draft['school_name'], $draft['saved_school_name']);
+                $draft['account_name'] = $owner->name;
+                if ($request->hasFile('photo')) {
+                    $draft['photo'] = $this->media->put($guid, $request->file('photo'));
+                }
+                if ($listing) {
+                    $profiles->where('id', $listing->id)->update(['slug' => $data['handle']]);
+                    $this->storeDraft($listing->id, $draft);
+                } else {
+                    abort_if((clone $profiles)->where('email', $owner->email)->exists(), 409, 'Contact support to link your existing listing.');
+                    $profiles->insert([
+                        'user_id' => $owner->id, 'guid' => $guid, 'slug' => $data['handle'], 'email' => $owner->email,
+                        'draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'linked_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                    // Preserve the private community identity. Its photo was never submitted for a public listing.
+                }
+                $result = response()->json(['handle' => $data['handle'], 'hasPhoto' => isset($draft['photo'])]);
+            }
+            if ($type !== 'community' || ! in_array($owner->account_type, ['teacher', 'school'], true) || $request->boolean('onboarding')) {
+                $owner->account_type = $type;
+            }
+            if ($owner->onboarding_drafts && ($type !== 'community' || $request->boolean('onboarding'))) {
+                $remaining = $type === 'community' ? $owner->onboarding_drafts : [];
+                unset($remaining[$type]);
+                $paths = array_diff(array_column($owner->onboarding_drafts, 'photo'), array_column($remaining, 'photo'));
+                $owner->onboarding_drafts = $remaining ?: null;
+                DB::afterCommit(fn () => Storage::disk('local')->delete(array_values($paths)));
+            }
+            $owner->save();
+            $user->setRawAttributes($owner->getAttributes(), true);
+
+            return $result;
+        });
     }
 
     private function complete(array $snapshot): bool
@@ -321,7 +558,7 @@ class TeacherProfilePilotController extends Controller
                     'submitted' => $review->created_at,
                     'complete' => $this->complete($snapshot),
                     'hasPhoto' => isset($snapshot['photo']),
-                    'snapshot' => collect($snapshot)->except(['photo', 'gallery_paths'])->all(),
+                    'snapshot' => collect($snapshot)->except(['photo', 'gallery_paths', 'saved_school_name'])->all(),
                 ];
             })->values();
 
@@ -336,7 +573,7 @@ class TeacherProfilePilotController extends Controller
         return $this->servePhoto(json_decode($submission->moderated_snapshot ?? $submission->snapshot, true), $image);
     }
 
-    private function validateText(array $data): void
+    private function validateText(array $data, bool $draftOnly = false): void
     {
         foreach (['bio', 'cancellation_policy'] as $field) {
             if (! isset($data[$field])) {
@@ -347,7 +584,7 @@ class TeacherProfilePilotController extends Controller
                 throw ValidationException::withMessages([$field => 'Use basic text formatting only.']);
             }
         }
-        if (isset($data['bio']) && ! $this->hasBio($data['bio'])) {
+        if (! $draftOnly && isset($data['bio']) && ! $this->hasBio($data['bio'])) {
             throw ValidationException::withMessages(['bio' => 'Enter at least two characters.']);
         }
     }
@@ -393,6 +630,37 @@ class TeacherProfilePilotController extends Controller
         return array_replace($snapshot, $data);
     }
 
+    public function removeFromSearch(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'user' => 'required|integer|min:1',
+            'directoryId' => 'required|integer|min:1',
+            'profileGuid' => 'required|uuid',
+            'feedback' => 'required|string|max:2000',
+        ]);
+
+        return DB::transaction(function () use ($data, $request) {
+            $profile = DB::table('imported_teacher_profiles')
+                ->where('user_id', $data['user'])->where('wordpress_user_id', $data['directoryId'])
+                ->where('guid', $data['profileGuid'])->whereNotIn('user_id', \App\Models\User::administratorIds())
+                ->lockForUpdate()->first();
+            abort_unless($profile && ! $profile->search_hold, 409);
+            DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)->where('status', 'pending')
+                ->update(['status' => 'superseded', 'updated_at' => now()]);
+            $id = DB::table('teacher_profile_reviews')->insertGetId([
+                'profile_id' => $profile->id,
+                'snapshot' => $profile->draft ?? '{}',
+                'status' => 'changes_requested',
+                'feedback' => $data['feedback'],
+                'reviewer_id' => $request->user()->id,
+                'reviewed_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            DB::table('imported_teacher_profiles')->where('id', $profile->id)->update(['search_hold' => $id]);
+
+            return response()->json(['directoryId' => $profile->wordpress_user_id, 'searchHold' => $id]);
+        });
+    }
+
     public function decide(Request $request, int $review): JsonResponse
     {
         $data = $request->validate([
@@ -400,7 +668,7 @@ class TeacherProfilePilotController extends Controller
             'feedback' => ['required_if:decision,changes_requested', 'nullable', 'string', 'max:2000'],
         ]);
 
-        DB::transaction(function () use ($review, $request, $data) {
+        $search = DB::transaction(function () use ($review, $request, $data) {
             // Take the same locks in the same order as a teacher save.
             $reviews = DB::table('teacher_profile_reviews')->where('id', $review)->where('status', 'pending');
             $profileId = (clone $reviews)->value('profile_id');
@@ -427,6 +695,11 @@ class TeacherProfilePilotController extends Controller
             if ($data['decision'] === 'approved' && ! $notes && $corrected) {
                 $notes[] = 'We made small changes to your profile. You can review them below.';
             }
+            // Keep suggestions in the private submission, never in the approved listing.
+            if ($data['decision'] === 'approved' && isset($snapshot['exam_board_suggestion'])) {
+                unset($snapshot['exam_board_suggestion']);
+                $corrected = json_encode($snapshot, JSON_THROW_ON_ERROR);
+            }
             Turnaround::record('profiles', $submission->created_at);
             $reviews->update([
                 'moderated_snapshot' => $corrected,
@@ -436,14 +709,22 @@ class TeacherProfilePilotController extends Controller
                 'reviewed_at' => now(),
                 'updated_at' => now(),
             ]);
+            if ($data['decision'] === 'approved' && $profile->search_hold) {
+                DB::table('imported_teacher_profiles')->where('id', $profileId)->update(['search_hold' => null]);
+
+                return ['directoryId' => $profile->wordpress_user_id, 'releaseHold' => $profile->search_hold];
+            }
+
+            return [];
         });
 
-        return response()->json(['status' => $data['decision']])->header('Cache-Control', 'private, no-store');
+        return response()->json(['status' => $data['decision']] + $search)->header('Cache-Control', 'private, no-store');
     }
 
     private function profile(Request $request): object
     {
         abort_if($request->user()->can('view-dashboard'), 403);
+        abort_if($request->user()->account_type === 'community', 404);
         $profile = DB::table('imported_teacher_profiles')->where('user_id', $request->user()->id)->first();
         abort_unless($profile, 404);
 

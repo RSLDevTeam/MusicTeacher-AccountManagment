@@ -55,6 +55,9 @@ class ModerationHistoryController
             if ($profiles) {
                 $original = json_decode($row->snapshot, true);
                 $final = json_decode($row->moderated_snapshot ?? $row->snapshot, true);
+                if (isset($original['exam_board_suggestion'])) {
+                    $final['exam_board_suggestion'] = $original['exam_board_suggestion'];
+                }
                 $row->hasPhoto = isset($final['photo']);
                 $row->snapshot = collect($final)->except(['photo', 'gallery_paths', 'legacy_details', 'pilot_acknowledgement']);
                 $row->original = collect($original)->only(['bio', 'cancellation_policy', 'photos'])

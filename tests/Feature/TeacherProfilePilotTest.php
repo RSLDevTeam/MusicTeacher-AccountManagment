@@ -262,7 +262,7 @@ class TeacherProfilePilotTest extends TestCase
         unset($draft['pilot_acknowledgement']);
         $this->postJson(route('teacher-profile.save'), array_replace($draft, [
             'youngest_age' => 21, 'levels_taught' => ['Beginner (up to Grade 5)'],
-            'class_sizes' => ['Duo (Two students)'], 'exam_boards' => ['Trinity College London'],
+            'class_sizes' => ['Duo (Two students)'], 'exam_boards' => ['Trinity College London'], 'exam_board_suggestion' => 'Local Music Board',
             'lesson_frequency' => ['Weekly', 'Monthly'], 'payment_plans' => ['Block Bookings'],
             'payment_methods' => ['Cash', 'Stripe'], 'cancellation_policy' => '<b>24 hours</b>',
             'bio' => $bio, 'visibility' => 'fully_booked', 'instruments' => 'Guitar, Drums',
@@ -285,6 +285,8 @@ class TeacherProfilePilotTest extends TestCase
             ->assertJsonPath('reviews.0.snapshot.currency', 'usd')
             ->assertJsonMissingPath('reviews.0.snapshot.latitude')
             ->assertJsonPath('reviews.0.snapshot.account_name', $teacher->name)
+            ->assertJsonPath('reviews.0.snapshot.exam_board_suggestion', 'Local Music Board')
+            ->assertJsonPath('reviews.0.snapshot.exam_boards', ['Trinity College London'])
             ->assertJsonPath('reviews.0.snapshot.cancellation_policy', '<b>24 hours</b>')
             ->assertJsonPath('reviews.0.snapshot.bio', $bio)
             ->assertJsonPath('reviews.0.snapshot.instruments', 'Guitar, Drums')
@@ -312,6 +314,9 @@ class TeacherProfilePilotTest extends TestCase
         $this->assertDatabaseHas('teacher_profile_reviews', [
             'id' => $review->id, 'status' => 'approved', 'reviewer_id' => $reviewer->id,
         ]);
+        $approved = json_decode(DB::table('teacher_profile_reviews')->where('id', $review->id)->value('moderated_snapshot'), true);
+        $this->assertArrayNotHasKey('exam_board_suggestion', $approved);
+        $this->assertSame(['Trinity College London'], $approved['exam_boards']);
         $this->getJson('/api/v1/insights/forum?period=all')->assertJsonPath('turnaround.profiles.average', 7200)
             ->assertJsonPath('turnaround.profiles.count', 1);
         $this->actingAsCognito($teacher)->getJson(route('teacher-profile.edit'))
