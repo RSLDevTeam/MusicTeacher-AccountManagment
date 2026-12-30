@@ -8,7 +8,6 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('imported_teacher_profiles', fn (Blueprint $table) => $table->unsignedBigInteger('search_hold')->nullable());
         Schema::table('cognito_identities', fn (Blueprint $table) => $table->timestamp('last_login_at')->nullable());
         foreach (['feedback_items', 'feedback_comments'] as $name) {
             Schema::table($name, function (Blueprint $table) {
@@ -23,7 +22,6 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::table('imported_teacher_profiles', fn (Blueprint $table) => $table->dropColumn('search_hold'));
         Schema::table('cognito_identities', fn (Blueprint $table) => $table->dropColumn('last_login_at'));
         foreach (['feedback_items', 'feedback_comments'] as $name) {
             Schema::table($name, function (Blueprint $table) {

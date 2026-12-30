@@ -42,6 +42,11 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
             ? $this->account_type : ($listing || $this->hasRole('teacher') ? 'teacher' : 'community');
     }
 
+    public function canBeViewedByAdmin(): bool
+    {
+        return $this->hasVerifiedEmail() && ! $this->can('view-dashboard');
+    }
+
     public function hasCommunityName(): bool
     {
         return $this->name !== 'Cognito user' && ! str_contains($this->name, '@')

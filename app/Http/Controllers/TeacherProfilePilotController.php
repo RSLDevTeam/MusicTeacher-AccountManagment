@@ -23,7 +23,98 @@ class TeacherProfilePilotController extends Controller
         'HUF', 'IDR', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'PHP', 'PLN', 'RON', 'SEK', 'SGD', 'THB', 'ZAR',
     ];
 
+    private const OPTIONAL_ANSWERS = ['cancellation_policy', 'performance_opportunities', 'access_requirements'];
+
     private const CHOICES = [
+        'languages' => [
+            'Afrikaans',
+            'Arabic',
+            'Armenian',
+            'Assamese',
+            'Azerbaijani',
+            'Bengali',
+            'Bodo',
+            'Bosnian',
+            'British Sign Language',
+            'Bulgarian',
+            'Croatian',
+            'Czech',
+            'Danish',
+            'Dutch',
+            'English',
+            'Filipino (Tagalog)',
+            'Finnish',
+            'French',
+            'Garo',
+            'German',
+            'Greek',
+            'Gujarati',
+            'Hakka Chinese',
+            'Hebrew',
+            'Hindi',
+            'Hokkien / Minnan (Taiwanese Hokkien)',
+            'Hungarian',
+            'Indonesian',
+            'Italian',
+            'Japanese',
+            'Javanese',
+            'Kannada',
+            'Khasi',
+            'Konkani',
+            'Korean',
+            'Latvian',
+            'Lithuanian',
+            'Macedonian',
+            'Malay',
+            'Malayalam',
+            'Mandarin Chinese',
+            'Marathi',
+            'Mizo',
+            'Mongolian',
+            'Nepali',
+            'Nguni',
+            'Norwegian',
+            'Odia',
+            'Persian (Farsi)',
+            'Polish',
+            'Portuguese',
+            'Punjabi',
+            'Rajasthani',
+            'Romanian',
+            'Russian',
+            'Serbian',
+            'Sinhala',
+            'Slovak',
+            'Sotho',
+            'Spanish',
+            'Swahili',
+            'Swedish',
+            'Tamil',
+            'Telugu',
+            'Teochew (Chaozhou) Chinese',
+            'Thai',
+            'Turkish',
+            'Ukrainian',
+            'Urdu',
+            'Vietnamese',
+            'Welsh',
+            'Wu Chinese',
+            'Yue Chinese (Cantonese)',
+            'Zulu',
+        ],
+        'access_requirements' => [
+            'Blind or Partially Sighted',
+            'Deaf or Hard of Hearing',
+            'Multi-Sensory Needs',
+            'Wheelchair Access Requirements',
+            'Limb Loss / Difference Related Access Requirements',
+            'Autistic Spectrum / Neurodiverse',
+            'Speech, Language or Communication Needs',
+            'Moderate Learning Needs',
+            'Severe Learning Needs',
+            'Profound & Multiple Learning Needs',
+            'Social, Emotional or Mental Health Related Requirements',
+        ],
         'levels_taught' => [
             "Beginner (up to Grade 5)",
             "Intermediate (Grades 5-8)",
@@ -148,6 +239,9 @@ class TeacherProfilePilotController extends Controller
             $inPerson = is_array($formats) && collect($formats)->contains(fn ($format) => in_array($format, ['teacher_venue', 'student_home'], true));
             $geo = $inPerson && ! $draftOnly ? 'required' : 'nullable';
             $choiceRules = [];
+            foreach (self::OPTIONAL_ANSWERS as $field) {
+                $choiceRules['no_'.$field] = ['sometimes', 'boolean'];
+            }
             foreach (self::CHOICES as $key => $items) {
                 $keepSelection = in_array($key, ['levels_taught', 'class_sizes', 'lesson_frequency', 'payment_plans', 'payment_methods'], true)
                     && ! empty($previous[$key]);
@@ -161,6 +255,8 @@ class TeacherProfilePilotController extends Controller
             $data = $request->validate([
                 ...$choiceRules,
                 'cancellation_policy' => ['sometimes', 'nullable', 'string', 'max:10000'],
+                'performance_opportunities' => ['sometimes', 'nullable', 'string', 'max:10000'],
+                'musical_inspiration' => ['sometimes', 'nullable', 'string', 'max:10000'],
                 'setup_lengths' => [$draftOnly ? 'nullable' : 'exclude', 'array', 'list', 'max:5'],
                 'setup_lengths.*' => ['integer', 'distinct', Rule::in([15, 30, 45, 60, 90])],
                 'setup_exams' => [$draftOnly ? 'nullable' : 'exclude', 'boolean'],
@@ -204,6 +300,7 @@ class TeacherProfilePilotController extends Controller
                     Rule::unique('imported_teacher_profiles', 'slug'), Rule::unique('admin_profiles', 'handle'),
                 ]]);
             }
+            $data = $this->resolveOptionalAnswers($data);
             $answers = array_replace($previous, $data);
             $boards = $answers['exam_boards'] ?? [];
             $suggested = filled($answers['exam_board_suggestion'] ?? null);
@@ -258,7 +355,8 @@ class TeacherProfilePilotController extends Controller
             if (! in_array($draft['primary_instrument'] ?? null, $instruments, true)) {
                 $draft['primary_instrument'] = null;
             }
-            $draft['visibility'] ??= 'show';
+            // Visibility is editable only after onboarding, even for resumed drafts.
+            $draft['visibility'] = $setup !== null ? 'show' : ($draft['visibility'] ?? 'show');
             if ($draft['visibility'] === 'fully_booked') {
                 $draft['visibility'] = 'hide';
             }
@@ -370,20 +468,12 @@ class TeacherProfilePilotController extends Controller
 
             $type = $data['type'];
             $draft = json_decode($listing->draft ?? '{}', true, flags: JSON_THROW_ON_ERROR);
-            $hold = $listing->search_hold ?? null;
             if ($listing && $type !== $current && $type === 'community') {
                 DB::table('teacher_profile_reviews')->where('profile_id', $listing->id)->where('status', 'pending')
                     ->update(['status' => 'superseded', 'updated_at' => now()]);
                 $draft['visibility'] = 'hide';
-                // Imported listings also have a separate public search index.
-                if ($listing->wordpress_user_id && ! $hold) {
-                    $hold = DB::table('teacher_profile_reviews')->insertGetId([
-                        'profile_id' => $listing->id, 'snapshot' => json_encode($draft, JSON_THROW_ON_ERROR),
-                        'status' => 'superseded', 'created_at' => now(), 'updated_at' => now(),
-                    ]);
-                }
                 DB::table('imported_teacher_profiles')->where('id', $listing->id)
-                    ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'search_hold' => $hold, 'updated_at' => now()]);
+                    ->update(['draft' => json_encode($draft, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
             }
             if ($type === 'community' && $current !== 'community') {
                 $source = $listing ? $draft : ($owner->onboarding_drafts[$current] ?? []);
@@ -426,8 +516,7 @@ class TeacherProfilePilotController extends Controller
                 $next = $submitted && $current !== 'community' ? 'dashboard' : 'listing';
             }
 
-            return response()->json(['accountType' => $type, 'next' => $next] + ($type === 'community' && $hold
-                ? ['directoryId' => $listing->wordpress_user_id, 'searchHold' => $hold] : []));
+            return response()->json(['accountType' => $type, 'next' => $next]);
         });
     }
 
@@ -472,6 +561,7 @@ class TeacherProfilePilotController extends Controller
                 $guid = $listing->guid ?? (string) \Illuminate\Support\Str::uuid();
                 unset($draft['school_name'], $draft['saved_school_name']);
                 $draft['account_name'] = $owner->name;
+                $draft['visibility'] = 'show';
                 if ($request->hasFile('photo')) {
                     $draft['photo'] = $this->media->put($guid, $request->file('photo'));
                 }
@@ -573,9 +663,27 @@ class TeacherProfilePilotController extends Controller
         return $this->servePhoto(json_decode($submission->moderated_snapshot ?? $submission->snapshot, true), $image);
     }
 
+    private function resolveOptionalAnswers(array $data): array
+    {
+        foreach (self::OPTIONAL_ANSWERS as $field) {
+            $flag = 'no_'.$field;
+            if (! empty($data[$flag])) {
+                if (filled($data[$field] ?? null)) {
+                    throw ValidationException::withMessages([$field => 'Choose either a response or the none option.']);
+                }
+                $data[$field] = null;
+                $data[$flag] = true;
+            } elseif (array_key_exists($flag, $data) || filled($data[$field] ?? null)) {
+                $data[$flag] = null;
+            }
+        }
+
+        return $data;
+    }
+
     private function validateText(array $data, bool $draftOnly = false): void
     {
-        foreach (['bio', 'cancellation_policy'] as $field) {
+        foreach (['bio', 'cancellation_policy', 'performance_opportunities', 'musical_inspiration'] as $field) {
             if (! isset($data[$field])) {
                 continue;
             }
@@ -594,9 +702,11 @@ class TeacherProfilePilotController extends Controller
         $gallery = array_column($snapshot['photos']['gallery'] ?? [], null, 'id');
         $instruments = array_diff(array_map('trim', explode(',', $snapshot['instruments'] ?? '')), ['Multiple Instruments', '']);
         $data = $request->validate([
-            'corrections' => ['sometimes', 'array:bio,cancellation_policy,photos'],
+            'corrections' => ['sometimes', 'array:bio,cancellation_policy,performance_opportunities,musical_inspiration,photos'],
             'corrections.bio' => ['sometimes', 'required', 'string', 'max:10000'],
             'corrections.cancellation_policy' => ['sometimes', 'nullable', 'string', 'max:10000'],
+            'corrections.performance_opportunities' => ['sometimes', 'nullable', 'string', 'max:10000'],
+            'corrections.musical_inspiration' => ['sometimes', 'nullable', 'string', 'max:10000'],
             'corrections.photos' => ['sometimes', 'array', 'list', 'max:'.(count($gallery) + 1)],
             'corrections.photos.*' => ['array:id,tags', 'required_array_keys:id,tags'],
             'corrections.photos.*.id' => ['required', 'string', 'distinct', Rule::in(['portrait', ...array_keys($gallery)])],
@@ -627,38 +737,7 @@ class TeacherProfilePilotController extends Controller
             $snapshot['photos']['gallery'] = array_values($gallery);
         }
 
-        return array_replace($snapshot, $data);
-    }
-
-    public function removeFromSearch(Request $request): JsonResponse
-    {
-        $data = $request->validate([
-            'user' => 'required|integer|min:1',
-            'directoryId' => 'required|integer|min:1',
-            'profileGuid' => 'required|uuid',
-            'feedback' => 'required|string|max:2000',
-        ]);
-
-        return DB::transaction(function () use ($data, $request) {
-            $profile = DB::table('imported_teacher_profiles')
-                ->where('user_id', $data['user'])->where('wordpress_user_id', $data['directoryId'])
-                ->where('guid', $data['profileGuid'])->whereNotIn('user_id', \App\Models\User::administratorIds())
-                ->lockForUpdate()->first();
-            abort_unless($profile && ! $profile->search_hold, 409);
-            DB::table('teacher_profile_reviews')->where('profile_id', $profile->id)->where('status', 'pending')
-                ->update(['status' => 'superseded', 'updated_at' => now()]);
-            $id = DB::table('teacher_profile_reviews')->insertGetId([
-                'profile_id' => $profile->id,
-                'snapshot' => $profile->draft ?? '{}',
-                'status' => 'changes_requested',
-                'feedback' => $data['feedback'],
-                'reviewer_id' => $request->user()->id,
-                'reviewed_at' => now(), 'created_at' => now(), 'updated_at' => now(),
-            ]);
-            DB::table('imported_teacher_profiles')->where('id', $profile->id)->update(['search_hold' => $id]);
-
-            return response()->json(['directoryId' => $profile->wordpress_user_id, 'searchHold' => $id]);
-        });
+        return array_replace($snapshot, $this->resolveOptionalAnswers($data));
     }
 
     public function decide(Request $request, int $review): JsonResponse
@@ -668,7 +747,7 @@ class TeacherProfilePilotController extends Controller
             'feedback' => ['required_if:decision,changes_requested', 'nullable', 'string', 'max:2000'],
         ]);
 
-        $search = DB::transaction(function () use ($review, $request, $data) {
+        DB::transaction(function () use ($review, $request, $data) {
             // Take the same locks in the same order as a teacher save.
             $reviews = DB::table('teacher_profile_reviews')->where('id', $review)->where('status', 'pending');
             $profileId = (clone $reviews)->value('profile_id');
@@ -709,16 +788,9 @@ class TeacherProfilePilotController extends Controller
                 'reviewed_at' => now(),
                 'updated_at' => now(),
             ]);
-            if ($data['decision'] === 'approved' && $profile->search_hold) {
-                DB::table('imported_teacher_profiles')->where('id', $profileId)->update(['search_hold' => null]);
-
-                return ['directoryId' => $profile->wordpress_user_id, 'releaseHold' => $profile->search_hold];
-            }
-
-            return [];
         });
 
-        return response()->json(['status' => $data['decision']] + $search)->header('Cache-Control', 'private, no-store');
+        return response()->json(['status' => $data['decision']])->header('Cache-Control', 'private, no-store');
     }
 
     private function profile(Request $request): object

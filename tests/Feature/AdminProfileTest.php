@@ -33,29 +33,6 @@ class AdminProfileTest extends TestCase
         $this->postJson($url, $data)->assertForbidden();
     }
 
-    public function test_search_removal_creates_a_private_action_required_review(): void
-    {
-        $this->withConfirmedCognitoSetup();
-        $admin = User::factory()->create();
-        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
-        $teacher = User::factory()->create();
-        $guid = (string) Str::uuid();
-        $id = DB::table('imported_teacher_profiles')->insertGetId([
-            'wordpress_user_id' => 45, 'guid' => $guid, 'email' => $teacher->email,
-            'slug' => 'alex', 'user_id' => $teacher->id, 'draft' => '{"bio":"Keep this"}',
-        ]);
-        $url = '/api/v1/teacher-profile-reviews/remove';
-        $data = ['user' => $teacher->id, 'directoryId' => 45, 'profileGuid' => $guid];
-        $this->actingAsCognito($teacher)->postJson($url, $data)->assertForbidden();
-        $this->actingAsCognito($admin)->postJson($url, $data)->assertUnprocessable();
-        $data['feedback'] = 'Please update the photo';
-        $hold = $this->postJson($url, $data)->assertOk()->json('searchHold');
-        $this->postJson($url, $data)->assertConflict();
-        $this->assertDatabaseHas('teacher_profile_reviews', ['id' => $hold, 'profile_id' => $id, 'reviewer_id' => $admin->id]);
-        $this->actingAsCognito($teacher)->getJson('/api/v1/teacher-profile')->assertJsonPath('review.status', 'changes_requested')
-            ->assertJsonPath('review.feedback', $data['feedback'])->assertJsonPath('draft.bio', 'Keep this');
-    }
-
     public function test_switching_account_types_preserves_the_listing_without_granting_administrator_access(): void
     {
         $this->withConfirmedCognitoSetup();
@@ -72,13 +49,40 @@ class AdminProfileTest extends TestCase
         $data = ['user' => $user->id, 'roles' => ['commission']];
         $this->postJson($url, $data + ['accountType' => 'school'])->assertJsonPath('accountType', 'school');
         $this->actingAsCognito($user->fresh())->getJson('/api/v1/home')->assertJsonMissingPath('needsSchoolName')->assertJsonPath('accountType', 'school');
-        $this->actingAsCognito($admin)->postJson($url, $data + ['accountType' => 'community'])->assertJsonPath('canViewAs', false);
+        $this->actingAsCognito($admin)->postJson($url, $data + ['accountType' => 'community'])->assertJsonPath('canViewAs', true);
         $this->actingAsCognito($user->fresh())->getJson('/api/v1/home')->assertJsonPath('teacherProfile', null)
             ->assertJsonPath('accountType', 'community')->assertJsonPath('canViewAdministration', false);
         $this->getJson('/api/v1/teacher-profile')->assertNotFound();
         $draft = json_decode(DB::table('imported_teacher_profiles')->where('id', $id)->value('draft'), true);
         $this->assertSame('Keep this', $draft['bio']);
         $this->assertSame('hide', $draft['visibility']);
+    }
+
+    public function test_admin_can_view_each_verified_account_type_without_a_teaching_profile(): void
+    {
+        $this->withConfirmedCognitoSetup();
+        config(['cognito.frontend_home' => 'http://localhost:3000/rsl-awards/']);
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::findOrCreate('administrator', 'web'));
+        $this->actingAsCognito($admin);
+        session()->save();
+        $this->withCookie(config('session.cookie'), session()->getId())->withCredentials();
+        $url = '/api/v1/admin-users/view-as';
+        foreach (['community', 'teacher', 'school'] as $type) {
+            $member = User::factory()->create(['account_type' => $type]);
+            $this->getJson('/api/v1/admin-users?id='.$member->id)->assertJsonPath('users.0.canViewAs', true);
+            $this->postJson($url, ['teacher' => $member->id])->assertOk();
+            $this->getJson('/api/v1/home')->assertOk()->assertJsonPath('accountType', $type)
+                ->assertJsonPath('teacherId', $member->id)->assertJsonPath('teacherProfile', null)
+                ->assertJsonPath('canViewAdministration', false);
+            $this->getJson('/api/v1/admin-users')->assertForbidden();
+            $this->postJson($url, ['teacher' => null])->assertOk();
+            $this->getJson('/api/v1/home')->assertJsonPath('canViewAdministration', true);
+        }
+
+        $unverified = User::factory()->create(['account_type' => 'community', 'email_verified_at' => null]);
+        $this->getJson('/api/v1/admin-users?id='.$unverified->id)->assertJsonPath('users.0.canViewAs', false);
+        $this->postJson($url, ['teacher' => $unverified->id])->assertForbidden();
     }
 
     public function test_view_as_scopes_reads_and_writes_without_changing_the_cognito_actor(): void

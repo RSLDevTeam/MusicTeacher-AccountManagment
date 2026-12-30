@@ -163,7 +163,6 @@ Route::middleware(['auth', 'cognito', 'verified', ViewTeacher::class])->prefix('
         ->whereIn('queue', ['profiles', 'comments'])->middleware('can:view-dashboard');
 
     Route::middleware('can:view-dashboard')->prefix('teacher-profile-reviews')->group(function () {
-        Route::post('remove', 'removeFromSearch')->middleware('throttle:30,1');
         Route::get('/', 'queue')->name('teacher-profile.reviews');
         Route::get('{review}/photo/{image?}', 'reviewPhoto')->whereUuid('image')->whereNumber('review')->name('teacher-profile.review-photo');
         Route::post('{review}', 'decide')->whereNumber('review')->name('teacher-profile.decide');

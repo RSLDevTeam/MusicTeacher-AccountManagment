@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 
 class SupportController extends Controller
 {
-    private const CATEGORY = 'in:account,profile,billing,lessons,courses,community,technical,other';
+    private const CATEGORY = 'in:account,profile,profile_option,billing,lessons,courses,community,technical,other';
 
     private function tickets(Request $request): Builder
     {

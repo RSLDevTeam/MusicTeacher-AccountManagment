@@ -17,7 +17,7 @@ class AdminUsersController extends Controller
             ->leftJoin('admin_profiles as staff', 'staff.user_id', '=', 'users.id')
             ->with('roles:id,name')
             ->select('users.id', 'users.name', 'users.email', 'users.email_verified_at',
-                'users.account_type', 'profile.slug', 'profile.guid', 'profile.search_hold', 'profile.wordpress_user_id', 'staff.handle as admin_handle')
+                'users.account_type', 'profile.slug', 'profile.guid', 'profile.wordpress_user_id', 'staff.handle as admin_handle')
             ->when(isset($params['id']), fn ($query) => $query->where('users.id', $params['id']))
             ->when($term !== '', function ($query) use ($term) {
                 $prefix = addcslashes($term, '%_\\').'%';
@@ -42,12 +42,11 @@ class AdminUsersController extends Controller
                     'handle' => $admin || $type === 'community' ? $user->admin_handle : ($user->slug ?? $user->admin_handle),
                     'accountType' => $admin ? 'administrator' : $type,
                     'profileGuid' => $user->guid,
-                    'searchHold' => $user->search_hold,
                     'directoryId' => $user->wordpress_user_id,
                     'identities' => $identities->get($user->id, collect())->map(fn ($row) => [
                         'subject' => $row->subject, 'lastLogin' => $row->last_login_at, 'roles' => json_decode($row->last_roles ?? 'null', true),
                     ]),
-                    'canViewAs' => ! $admin && $type !== 'community' && $user->hasVerifiedEmail() && ($user->slug || $user->hasRole('teacher')),
+                    'canViewAs' => $user->canBeViewedByAdmin(),
                 ];
             }),
         ])->header('Cache-Control', 'private, no-store');
@@ -120,7 +119,7 @@ class AdminUsersController extends Controller
             return response()->json(['roles' => $user->roles()->pluck('name'),
                 'accountType' => $type,
                 'handle' => $type === 'community' ? AdminProfileController::summary($user->id)['handle'] : $listing?->slug,
-                'canViewAs' => $type !== 'community' && $user->hasVerifiedEmail() && ($user->hasRole('teacher') || $listing)]);
+                'canViewAs' => $user->canBeViewedByAdmin()]);
         });
     }
 }

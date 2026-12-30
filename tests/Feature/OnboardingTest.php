@@ -29,6 +29,34 @@ class OnboardingTest extends TestCase
         return UploadedFile::fake()->createWithContent('face.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
     }
 
+    public function test_view_as_changes_only_the_selected_members_type_and_onboarding_draft(): void
+    {
+        $member = $this->member();
+        $this->postJson('/api/v1/onboarding', ['type' => 'community', 'full_name' => 'Alex Jones',
+            'handle' => 'alex-jones', 'photo' => $this->photo()])->assertOk();
+        $admin = User::factory()->create();
+        $admin->assignRole(\Spatie\Permission\Models\Role::findOrCreate('administrator', 'web'));
+        $this->actingAsCognito($admin);
+        session()->save();
+        $this->withCookie(config('session.cookie'), session()->getId())->withCredentials();
+        $this->postJson('/api/v1/admin-users/view-as', ['teacher' => $member->id])->assertOk();
+        $headers = ['X-Teacher-View' => $this->getJson('/api/v1/home')->json('teacherView')];
+        $this->get('/api/v1/member-photo')->assertOk();
+        $change = ['from' => 'community', 'type' => 'school'];
+        $this->postJson('/api/v1/onboarding/type', $change)->assertConflict();
+        $this->postJson('/api/v1/onboarding/type', $change, $headers)->assertOk()->assertJsonPath('next', 'setup');
+        $this->postJson('/api/v1/onboarding/draft', ['type' => 'school', 'instruments' => 'Guitar',
+            'photo' => $this->photo()], $headers)->assertOk();
+        $this->get('/api/v1/onboarding/photo/school')->assertOk();
+        $this->getJson('/api/v1/home')->assertJsonPath('accountType', 'school')
+            ->assertJsonPath('onboardingDrafts.school.instruments', 'Guitar');
+        $this->assertSame('school', $member->fresh()->account_type);
+        $this->assertSame($admin->account_type, $admin->fresh()->account_type);
+        $this->assertNull($admin->fresh()->onboarding_drafts);
+        $this->postJson('/api/v1/admin-users/view-as', ['teacher' => null])->assertOk();
+        $this->postJson('/api/v1/onboarding/type', ['from' => 'school', 'type' => 'teacher'], $headers)->assertConflict();
+    }
+
     public function test_unfinished_identity_is_private_and_resumes_by_type_until_setup(): void
     {
         $user = $this->member();
@@ -80,15 +108,15 @@ class OnboardingTest extends TestCase
         $this->assertFalse($user->fresh()->can('view-dashboard'));
     }
 
-    public function test_community_switch_holds_an_imported_listing_without_granting_a_role(): void
+    public function test_community_switch_preserves_an_imported_listing_without_granting_a_role(): void
     {
         $user = $this->member();
         $this->postJson('/api/v1/onboarding', ['type' => 'teacher', 'handle' => 'alex-jones'])->assertOk();
         DB::table('imported_teacher_profiles')->where('user_id', $user->id)->update(['wordpress_user_id' => 891]);
-        $result = $this->postJson('/api/v1/onboarding/type', ['from' => 'teacher', 'type' => 'community'])
-            ->assertOk()->assertJsonPath('directoryId', 891)->assertJsonPath('next', 'setup');
-        $this->assertNotNull($result->json('searchHold'));
-        $this->assertDatabaseHas('imported_teacher_profiles', ['user_id' => $user->id, 'search_hold' => $result->json('searchHold')]);
+        $this->postJson('/api/v1/onboarding/type', ['from' => 'teacher', 'type' => 'community'])
+            ->assertOk()->assertExactJson(['accountType' => 'community', 'next' => 'setup']);
+        $this->assertDatabaseHas('imported_teacher_profiles', ['user_id' => $user->id, 'wordpress_user_id' => 891]);
+        $this->assertDatabaseCount('teacher_profile_reviews', 0);
         $this->assertFalse($user->fresh()->hasRole('teacher'));
     }
 
@@ -153,7 +181,7 @@ class OnboardingTest extends TestCase
         $user->refresh();
         $this->getJson('/api/v1/home')->assertJsonPath('accountType', 'school')->assertJsonPath('needsEssentials', true);
         $this->getJson('/api/v1/teacher-profile')->assertJsonPath('hasPhoto', true)->assertJsonMissingPath('draft.school_name')
-            ->assertJsonPath('draft.instruments', 'Piano')->assertJsonMissingPath('draft.terms_accepted')
+            ->assertJsonPath('draft.instruments', 'Piano')->assertJsonPath('draft.visibility', 'show')->assertJsonMissingPath('draft.terms_accepted')
             ->assertJsonMissingPath('draft.pilot_acknowledgement');
         $this->postJson('/api/v1/teacher-profile', [
             'terms_accepted' => true, 'pilot_acknowledgement' => true, 'instruments' => 'Piano',
@@ -163,7 +191,9 @@ class OnboardingTest extends TestCase
         $this->getJson('/api/v1/home')->assertJsonPath('needsEssentials', false);
         $this->postJson('/api/v1/onboarding/type', ['type' => 'teacher', 'from' => 'school'])->assertJsonPath('next', 'dashboard');
         $this->assertDatabaseHas('teacher_profile_reviews', ['status' => 'pending']);
-        $this->assertSame('Alex Jones', json_decode(DB::table('teacher_profile_reviews')->value('snapshot'), true)['account_name']);
+        $snapshot = json_decode(DB::table('teacher_profile_reviews')->value('snapshot'), true);
+        $this->assertSame('Alex Jones', $snapshot['account_name']);
+        $this->assertSame('show', $snapshot['visibility']);
     }
 
     public function test_first_listing_can_resume_a_complete_draft_until_explicit_submission(): void
@@ -198,13 +228,17 @@ class OnboardingTest extends TestCase
         $data += ['terms_accepted' => true, 'pilot_acknowledgement' => true];
         $this->postJson($url, ['setup_action' => 'draft', 'levels_taught' => ['Beginner (up to Grade 5)']] + $data)->assertOk();
         $this->postJson($url, ['setup_action' => 'submit'] + $data)->assertJsonValidationErrors('exam_boards');
-        $this->postJson($url, ['setup_action' => 'submit', 'exam_board_suggestion' => 'Local Music Board'] + $data)
+        $this->postJson($url, ['setup_action' => 'submit', 'visibility' => 'hide', 'exam_board_suggestion' => 'Local Music Board'] + $data)
             ->assertJsonPath('status', 'pending');
         $this->getJson($url)->assertJsonMissingPath('draft.setup_lengths')->assertJsonMissingPath('draft.setup_exams')
             ->assertJsonPath('draft.exam_board_suggestion', 'Local Music Board')->assertJsonPath('draft.exam_boards', null)
             ->assertJsonPath('draft.prices.0.amount_minor', 3000);
         $this->postJson($url, ['setup_action' => 'draft'] + $data)->assertConflict();
         $this->assertDatabaseCount('teacher_profile_reviews', 1);
+        $this->assertSame('show', json_decode(DB::table('teacher_profile_reviews')->value('snapshot'), true)['visibility']);
+        $this->getJson($url)->assertJsonPath('draft.visibility', 'show');
+        $this->postJson($url, ['visibility' => 'hide'] + $data)->assertOk();
+        $this->getJson($url)->assertJsonPath('draft.visibility', 'hide');
     }
 
     public function test_teaching_setup_cannot_claim_existing_profiles_or_staff_roles(): void

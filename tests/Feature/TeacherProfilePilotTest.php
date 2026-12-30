@@ -8,6 +8,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\TestWith;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -150,14 +151,17 @@ class TeacherProfilePilotTest extends TestCase
         $this->postJson($url, ['review_id' => $pending->id])->assertConflict();
     }
 
-    public function test_saves_queue_the_latest_version_and_preserve_completed_essentials(): void
+    #[TestWith(['teacher'])]
+    #[TestWith(['school'])]
+    public function test_saves_queue_the_latest_version_and_preserve_completed_essentials(string $accountType): void
     {
+        $this->freezeTime();
         $this->withConfirmedCognitoSetup();
         $key = 'teacher-profiles/test/photo.png';
         $this->mock(TeacherProfileMedia::class)
             ->shouldReceive('put')->once()->andReturn($key)
             ->shouldReceive('response')->once()->with($key)->andReturn(response()->stream(static fn () => null));
-        $teacher = User::factory()->create();
+        $teacher = User::factory()->create(['account_type' => $accountType]);
         $teacher->assignRole(Role::findOrCreate('teacher', 'web'));
         $reviewer = User::factory()->create();
         $reviewer->assignRole(Role::findOrCreate('admin', 'web'));
@@ -244,6 +248,13 @@ class TeacherProfilePilotTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors('exam_boards');
         $this->postJson(route('teacher-profile.save'), $draft + ['cancellation_policy' => '<img src=x>'])
             ->assertUnprocessable()->assertJsonValidationErrors('cancellation_policy');
+        $this->postJson(route('teacher-profile.save'), $draft + [
+            'languages' => ['English', 'English'], 'access_requirements' => ['Unknown'],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['languages.1', 'access_requirements.0']);
+        foreach (['musical_inspiration', 'performance_opportunities'] as $field) {
+            $this->postJson(route('teacher-profile.save'), $draft + [$field => '<img src=x>'])
+                ->assertUnprocessable()->assertJsonValidationErrors($field);
+        }
         $this->postJson(route('teacher-profile.save'), $draft + ['youngest_age' => 1, 'payment_plans' => ['Monthly'],
             'levels_taught' => ['Advanced (Grade 8 and above)'], 'class_sizes' => ['Trio (Three students)'],
             'lesson_frequency' => ['Weekly'], 'payment_methods' => ['Cash']])->assertOk();
@@ -265,6 +276,9 @@ class TeacherProfilePilotTest extends TestCase
             'class_sizes' => ['Duo (Two students)'], 'exam_boards' => ['Trinity College London'], 'exam_board_suggestion' => 'Local Music Board',
             'lesson_frequency' => ['Weekly', 'Monthly'], 'payment_plans' => ['Block Bookings'],
             'payment_methods' => ['Cash', 'Stripe'], 'cancellation_policy' => '<b>24 hours</b>',
+            'languages' => ['British Sign Language', 'English'],
+            'access_requirements' => ['Wheelchair Access Requirements', 'Speech, Language or Communication Needs'],
+            'performance_opportunities' => '<p>Recitals</p>', 'musical_inspiration' => '<em>Jazz</em>',
             'bio' => $bio, 'visibility' => 'fully_booked', 'instruments' => 'Guitar, Drums',
         ]))
             ->assertOk()->assertJsonPath('status', 'pending');
@@ -288,6 +302,10 @@ class TeacherProfilePilotTest extends TestCase
             ->assertJsonPath('reviews.0.snapshot.exam_board_suggestion', 'Local Music Board')
             ->assertJsonPath('reviews.0.snapshot.exam_boards', ['Trinity College London'])
             ->assertJsonPath('reviews.0.snapshot.cancellation_policy', '<b>24 hours</b>')
+            ->assertJsonPath('reviews.0.snapshot.languages', ['British Sign Language', 'English'])
+            ->assertJsonPath('reviews.0.snapshot.access_requirements', ['Wheelchair Access Requirements', 'Speech, Language or Communication Needs'])
+            ->assertJsonPath('reviews.0.snapshot.performance_opportunities', '<p>Recitals</p>')
+            ->assertJsonPath('reviews.0.snapshot.musical_inspiration', '<em>Jazz</em>')
             ->assertJsonPath('reviews.0.snapshot.bio', $bio)
             ->assertJsonPath('reviews.0.snapshot.instruments', 'Guitar, Drums')
             ->assertJsonPath('reviews.0.snapshot.primary_instrument', null)
@@ -306,6 +324,7 @@ class TeacherProfilePilotTest extends TestCase
         $this->travel(2)->hours();
         $this->postJson($url, ['decision' => 'approved', 'feedback' => 'Contact details removed.', 'corrections' => [
             'bio' => '<p>Updated</p>', 'cancellation_policy' => '48 hours',
+            'performance_opportunities' => 'Annual recitals', 'musical_inspiration' => 'Jazz piano',
             'photos' => [['id' => 'portrait', 'tags' => ['Guitar']]],
         ]])
             ->assertOk()->assertJsonPath('status', 'approved');
@@ -321,8 +340,37 @@ class TeacherProfilePilotTest extends TestCase
             ->assertJsonPath('turnaround.profiles.count', 1);
         $this->actingAsCognito($teacher)->getJson(route('teacher-profile.edit'))
             ->assertJsonPath('review.feedback', 'Contact details removed.')
+            ->assertJsonPath('draft.performance_opportunities', 'Annual recitals')
+            ->assertJsonPath('draft.musical_inspiration', 'Jazz piano')
             ->assertJsonPath('draft.bio', '<p>Updated</p>')->assertJsonPath('draft.cancellation_policy', '48 hours')
             ->assertJsonPath('draft.photos.portrait', ['Guitar'])->assertJsonPath('draft.visibility', 'hide');
         $this->assertSame($review->snapshot, DB::table('teacher_profile_reviews')->find($review->id)->snapshot);
+        $this->post(route('teacher-profile.save'), $draft + [
+            'languages' => '', 'access_requirements' => '', 'musical_inspiration' => '',
+        ], ['Accept' => 'application/json'])->assertOk();
+        $this->getJson(route('teacher-profile.edit'))->assertJsonPath('draft.languages', null)
+            ->assertJsonPath('draft.access_requirements', null)->assertJsonPath('draft.musical_inspiration', null)
+            ->assertJsonPath('draft.performance_opportunities', 'Annual recitals');
+        $answers = [
+            'access_requirements' => ['Multi-Sensory Needs'],
+            'performance_opportunities' => 'Student concerts',
+            'cancellation_policy' => '24 hours',
+        ];
+        $none = [];
+        foreach ($answers as $field => $answer) {
+            $none['no_'.$field] = '1';
+            $this->postJson(route('teacher-profile.save'), $draft + [$field => $answer, 'no_'.$field => true])
+                ->assertUnprocessable()->assertJsonValidationErrors($field);
+        }
+        $this->post(route('teacher-profile.save'), $draft + $none, ['Accept' => 'application/json'])->assertOk();
+        $saved = $this->getJson(route('teacher-profile.edit'))->assertOk();
+        foreach ($answers as $field => $answer) {
+            $saved->assertJsonPath('draft.no_'.$field, true)->assertJsonPath('draft.'.$field, null);
+        }
+        $this->postJson(route('teacher-profile.save'), $draft + $answers)->assertOk();
+        $saved = $this->getJson(route('teacher-profile.edit'))->assertOk();
+        foreach ($answers as $field => $answer) {
+            $saved->assertJsonPath('draft.no_'.$field, null)->assertJsonPath('draft.'.$field, $answer);
+        }
     }
 }

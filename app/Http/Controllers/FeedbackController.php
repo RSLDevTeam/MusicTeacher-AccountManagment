@@ -25,7 +25,7 @@ class FeedbackController extends Controller
         $users = DB::table('users as u')->leftJoin('admin_profiles as a', 'a.user_id', '=', 'u.id')
             ->whereIn('u.id', $ids)->get(['u.id', 'u.name', 'u.account_type', 'a.handle', 'a.photo'])->keyBy('id');
         $directory = DB::table('imported_teacher_profiles')->whereIn('user_id', $ids)
-            ->whereNotNull('linked_at')->whereNotNull('wordpress_user_id')->whereNull('search_hold')
+            ->whereNotNull('linked_at')->whereNotNull('wordpress_user_id')
             ->where('draft->visibility', 'show')->pluck('slug', 'user_id');
         $portraits = app()->environment('local') ? $this->approvedPortraits($ids) : collect();
         $impact = ForumImpact::forUsers($ids);
@@ -52,7 +52,7 @@ class FeedbackController extends Controller
     {
         $latest = DB::table('teacher_profile_reviews as r')
             ->join('imported_teacher_profiles as p', 'p.id', '=', 'r.profile_id')
-            ->whereIn('p.user_id', $ids)->whereNull('p.search_hold')->where('p.draft->visibility', 'show')
+            ->whereIn('p.user_id', $ids)->where('p.draft->visibility', 'show')
             ->where('r.status', 'approved')->groupBy('p.user_id')->selectRaw('p.user_id, max(r.id) as review_id');
 
         return DB::table('teacher_profile_reviews as review')->joinSub($latest, 'latest', 'review.id', '=', 'latest.review_id')

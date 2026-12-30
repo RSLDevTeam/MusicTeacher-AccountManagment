@@ -60,7 +60,7 @@ class ModerationHistoryController
                 }
                 $row->hasPhoto = isset($final['photo']);
                 $row->snapshot = collect($final)->except(['photo', 'gallery_paths', 'legacy_details', 'pilot_acknowledgement']);
-                $row->original = collect($original)->only(['bio', 'cancellation_policy', 'photos'])
+                $row->original = collect($original)->only(['bio', 'cancellation_policy', 'performance_opportunities', 'musical_inspiration', 'photos'])
                     ->filter(fn ($value, $key) => $value != ($final[$key] ?? null));
                 unset($row->moderated_snapshot);
             }
